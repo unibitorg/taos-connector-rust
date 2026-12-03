@@ -1059,6 +1059,7 @@ pub unsafe extern "C" fn ws_tmq_errstr(tmq: *mut ws_tmq_t) -> *const c_char {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::old_ws::rows::*;
 
     #[test]
     fn tmq_conf() {
