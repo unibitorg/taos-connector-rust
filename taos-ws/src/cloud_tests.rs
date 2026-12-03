@@ -1,5 +1,4 @@
 mod cases {
-    use super::*;
 
     use futures::{SinkExt, StreamExt};
 

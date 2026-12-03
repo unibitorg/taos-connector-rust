@@ -1,5 +1,4 @@
 mod cases {
-    use super::*;
 
     use bytes::{BufMut, BytesMut};
 
