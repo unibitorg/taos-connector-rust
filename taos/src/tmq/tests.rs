@@ -1,6 +1,6 @@
 mod cases {
 
-    use super::TmqBuilder;
+    use super::super::TmqBuilder;
 
     #[test]
     fn builder() -> taos_query::RawResult<()> {

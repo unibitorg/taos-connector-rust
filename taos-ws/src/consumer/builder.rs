@@ -375,7 +375,7 @@ impl TmqBuilder {
         })
     }
 
-    async fn build_consumer(&self) -> RawResult<Consumer> {
+    pub(super) async fn build_consumer(&self) -> RawResult<Consumer> {
         let conn_id = generate_req_id();
         let span = tracing::info_span!("tmq_conn", conn_id = conn_id);
 

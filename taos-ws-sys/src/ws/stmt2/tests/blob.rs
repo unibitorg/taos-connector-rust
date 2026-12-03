@@ -1,5 +1,4 @@
 mod cases {
-    use super::super::*;
 
     #[cfg(feature = "test-new-feat")]
     #[test]

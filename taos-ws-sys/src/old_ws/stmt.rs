@@ -855,7 +855,6 @@ pub unsafe extern "C" fn ws_stmt_close(stmt: *mut WS_STMT) -> i32 {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::old_ws::rows::*;
 
     #[test]
     fn stmt_common() {

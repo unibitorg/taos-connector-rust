@@ -295,7 +295,7 @@ pub unsafe extern "C" fn tmq_commit_offset_async(
     debug!("tmq_commit_offset_async succ");
 }
 
-static TOPIC_ASSIGNMETN_MAP: Lazy<DashMap<usize, usize>> = Lazy::new(DashMap::new);
+pub(super) static TOPIC_ASSIGNMETN_MAP: Lazy<DashMap<usize, usize>> = Lazy::new(DashMap::new);
 
 #[no_mangle]
 #[allow(non_snake_case)]

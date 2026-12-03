@@ -1,4 +1,35 @@
+use super::{taos_set_option, OPTIONS};
+use std::ffi::{c_char, CString};
+use std::ptr;
+
+pub(super) fn make_options(kvs: &[(&str, &str)]) -> OPTIONS {
+    let mut opts = OPTIONS {
+        keys: [ptr::null(); 256],
+        values: [ptr::null(); 256],
+        count: 0,
+    };
+    for (k, v) in kvs {
+        let key = CString::new(*k).unwrap().into_raw();
+        let value = CString::new(*v).unwrap().into_raw();
+        unsafe { taos_set_option(&mut opts, key, value) };
+    }
+    opts
+}
+
+pub(super) fn free_options(opts: &OPTIONS) {
+    for i in 0..opts.count as usize {
+        unsafe {
+            if !opts.keys[i].is_null() {
+                let _ = CString::from_raw(opts.keys[i] as *mut c_char);
+            }
+            if !opts.values[i].is_null() {
+                let _ = CString::from_raw(opts.values[i] as *mut c_char);
+            }
+        }
+    }
+}
 mod cases {
+    use super::{free_options, make_options};
 
     use std::ffi::CString;
     use std::ptr;
@@ -417,33 +448,6 @@ mod cases {
         }
 
         free_options(&opts);
-    }
-
-    pub(super) fn make_options(kvs: &[(&str, &str)]) -> OPTIONS {
-        let mut opts = OPTIONS {
-            keys: [ptr::null(); 256],
-            values: [ptr::null(); 256],
-            count: 0,
-        };
-        for (k, v) in kvs {
-            let key = CString::new(*k).unwrap().into_raw();
-            let value = CString::new(*v).unwrap().into_raw();
-            unsafe { taos_set_option(&mut opts, key, value) };
-        }
-        opts
-    }
-
-    pub(super) fn free_options(opts: &OPTIONS) {
-        for i in 0..opts.count as usize {
-            unsafe {
-                if !opts.keys[i].is_null() {
-                    let _ = CString::from_raw(opts.keys[i] as *mut c_char);
-                }
-                if !opts.values[i].is_null() {
-                    let _ = CString::from_raw(opts.values[i] as *mut c_char);
-                }
-            }
-        }
     }
 
     #[test]
