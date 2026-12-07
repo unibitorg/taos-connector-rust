@@ -353,7 +353,6 @@ pub type Pool<T> = deadpool::managed::Pool<Manager<T>>;
 #[cfg(feature = "r2d2")]
 pub type PoolBuilder<T> = r2d2::Builder<Manager<T>>;
 
-#[async_trait]
 impl<T: AsyncTBuilder> deadpool::managed::Manager for Manager<T> {
     type Type = <T as AsyncTBuilder>::Target;
     type Error = RawError;

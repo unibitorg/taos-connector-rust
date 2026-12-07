@@ -28,7 +28,7 @@ serde_json = { version = "1" }
 serde_repr = "0.1.8"
 serde_with = "3.0.0"
 taos-query = { path = "../taos-query", version = "0.12.3" }
-thiserror = "1.0.47"
+thiserror = "2"
 tokio = { version = "1", features = [
     "sync",
     "rt-multi-thread",
@@ -37,15 +37,15 @@ tokio = { version = "1", features = [
     "time",
 ] }
 tokio-tungstenite = { version = "0.23.0" }
-ws-tool = { version = "0.11", features = [
+ws-tool = { version = "0.11", default-features = false, features = [
+    "sync",
     "async",
     "deflate",
-    "async_tls_rustls",
 ] }
 maplit = "1.0"
 tracing = "0.1"
 http = "1.0.0"
-tokio-rustls = "0.23.4"
+tokio-rustls = { version = "0.23.4", optional = true }
 
 [dev-dependencies]
 pretty_env_logger = "0.5.0"
@@ -58,7 +58,12 @@ features = ["rustls"]
 [features]
 default = ["tmq"]
 
-rustls = ["tokio-tungstenite/rustls-tls-native-roots"]
+rustls = [
+    "tokio-tungstenite/rustls-tls-native-roots",
+    "ws-tool/sync_tls_rustls",
+    "ws-tool/async_tls_rustls",
+    "dep:tokio-rustls",
+]
 native-tls = [
     "tokio-tungstenite/native-tls",
     "ws-tool/async_tls_native",
