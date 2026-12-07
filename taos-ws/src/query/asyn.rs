@@ -1950,7 +1950,7 @@ mod tests {
                     request = socket.next() => {
                         match request {
                             Some(Ok(Message::Text(text))) if text.contains("\"version\"") => {
-                                socket.send(Message::Text(version_response("3.3.7.5"))).await.unwrap();
+                                socket.send(Message::Text(version_response("3.3.7.5").into())).await.unwrap();
                             }
                             Some(Ok(Message::Text(text))) if text.contains("\"conn\"") => {
                                 socket.send(Message::Text(CONN_OK.into())).await.unwrap();
@@ -1995,7 +1995,8 @@ mod tests {
                 "fields_count": 1, "fields_names": ["v"], "fields_types": [4],
                 "fields_lengths": [4], "precision": "ms"
             })
-            .to_string(),
+            .to_string()
+            .into(),
         )
     }
 
@@ -2039,7 +2040,7 @@ mod tests {
         let req_id = lifecycle_wire_req_id(&request);
         replies.send(Message::Text(serde_json::json!({
             "code": 0x2600, "message": "fixture SQL error", "action": "query", "req_id": req_id
-        }).to_string())).await.unwrap();
+        }).to_string().into())).await.unwrap();
         let error = query.await.unwrap_err();
         assert_eq!(error.code(), Code::new(0x2600));
         assert!(error.message().contains("fixture SQL error"));
@@ -2153,7 +2154,7 @@ mod tests {
                 match message {
                     Message::Text(text) => {
                         if let Some(reply) = responder(&text) {
-                            server.send(Message::Text(reply)).await.unwrap();
+                            server.send(Message::Text(reply.into())).await.unwrap();
                         }
                     }
                     Message::Ping(bytes) => {
@@ -2275,11 +2276,11 @@ mod tests {
             // Wait until the requester of req_id 1 has given up.
             go_rx.await.unwrap();
             server
-                .send(Message::Binary(block_new_frame(1)))
+                .send(Message::Binary(block_new_frame(1).into()))
                 .await
                 .unwrap();
             server
-                .send(Message::Binary(block_new_frame(2)))
+                .send(Message::Binary(block_new_frame(2).into()))
                 .await
                 .unwrap();
             // keep the connection open until the client goes away
