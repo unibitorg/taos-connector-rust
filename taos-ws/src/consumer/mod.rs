@@ -902,7 +902,7 @@ impl TmqBuilder {
                 tokio::select! {
                     _ = interval.tick() => {
                         log::trace!("Check websocket message sender alive");
-                        if let Err(err) = sender.send(Message::Ping(PING.to_vec())).await {
+                        if let Err(err) = sender.send(Message::Ping(PING.to_vec().into())).await {
                             log::trace!("sending ping message to {sending_url} error: {err:?}");
                             // let mut keys = Vec::new();
                             let keys = msg_handler.iter().map(|r| *r.key()).collect_vec();

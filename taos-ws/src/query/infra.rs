@@ -225,7 +225,7 @@ fn test_serde_recv_data() {
 pub(crate) trait ToMessage: Serialize {
     // #[cfg(feature = "async")]
     fn to_tungstenite_msg(&self) -> tokio_tungstenite::tungstenite::Message {
-        tokio_tungstenite::tungstenite::Message::Text(serde_json::to_string(self).unwrap())
+        tokio_tungstenite::tungstenite::Message::Text(serde_json::to_string(self).unwrap().into())
     }
     fn to_msg(&self) -> ws_tool::Message<bytes::Bytes> {
         ws_tool::Message {

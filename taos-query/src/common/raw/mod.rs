@@ -42,7 +42,6 @@ mod de;
 mod rows;
 pub use rows::*;
 
-use derive_builder::Builder;
 
 #[derive(Debug, Clone, Copy)]
 #[repr(C, packed(1))]
@@ -1135,17 +1134,76 @@ impl From<SchemalessPrecision> for String {
     }
 }
 
-#[derive(Default, Builder, Debug)]
-#[builder(setter(into))]
+#[derive(Default, Debug)]
 pub struct SmlData {
     protocol: SchemalessProtocol,
-    #[builder(setter(into, strip_option), default)]
     precision: SchemalessPrecision,
     data: Vec<String>,
-    #[builder(setter(into, strip_option), default)]
     ttl: Option<i32>,
-    #[builder(setter(into, strip_option), default)]
     req_id: Option<u64>,
+}
+
+#[derive(Default, Clone, Debug)]
+pub struct SmlDataBuilder {
+    protocol: Option<SchemalessProtocol>,
+    precision: Option<SchemalessPrecision>,
+    data: Option<Vec<String>>,
+    ttl: Option<Option<i32>>,
+    req_id: Option<Option<u64>>,
+}
+
+#[derive(Debug, thiserror::Error)]
+pub enum SmlDataBuilderError {
+    #[error("Field not initialized: {0}")]
+    UninitializedField(&'static str),
+    #[error("{0}")]
+    ValidationError(String),
+}
+
+impl SmlDataBuilder {
+    pub fn create_empty() -> Self {
+        Self::default()
+    }
+
+    pub fn protocol<VALUE: Into<SchemalessProtocol>>(&mut self, value: VALUE) -> &mut Self {
+        self.protocol = Some(value.into());
+        self
+    }
+
+    pub fn precision<VALUE: Into<SchemalessPrecision>>(&mut self, value: VALUE) -> &mut Self {
+        self.precision = Some(value.into());
+        self
+    }
+
+    pub fn data<VALUE: Into<Vec<String>>>(&mut self, value: VALUE) -> &mut Self {
+        self.data = Some(value.into());
+        self
+    }
+
+    pub fn ttl<VALUE: Into<i32>>(&mut self, value: VALUE) -> &mut Self {
+        self.ttl = Some(Some(value.into()));
+        self
+    }
+
+    pub fn req_id<VALUE: Into<u64>>(&mut self, value: VALUE) -> &mut Self {
+        self.req_id = Some(Some(value.into()));
+        self
+    }
+
+    pub fn build(&self) -> std::result::Result<SmlData, SmlDataBuilderError> {
+        Ok(SmlData {
+            protocol: self
+                .protocol
+                .ok_or(SmlDataBuilderError::UninitializedField("protocol"))?,
+            precision: self.precision.unwrap_or_default(),
+            data: self
+                .data
+                .clone()
+                .ok_or(SmlDataBuilderError::UninitializedField("data"))?,
+            ttl: self.ttl.unwrap_or_default(),
+            req_id: self.req_id.unwrap_or_default(),
+        })
+    }
 }
 
 impl SmlData {
