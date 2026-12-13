@@ -955,11 +955,7 @@ mod tests {
 
         client.exec(format!("drop database if exists {db}"))?;
 
-        std::thread::sleep(std::time::Duration::from_millis(10));
-
         client.exec(format!("create database if not exists {db}"))?;
-
-        std::thread::sleep(std::time::Duration::from_millis(10));
 
         // should specify database before insert
         client.exec(format!("use {db}"))?;
@@ -1025,11 +1021,7 @@ mod tests {
 
         client.exec(format!("drop database if exists {db}"))?;
 
-        std::thread::sleep(std::time::Duration::from_secs(3));
-
         client.exec(format!("create database if not exists {db}"))?;
-
-        std::thread::sleep(std::time::Duration::from_secs(3));
 
         // should specify database before insert
         client.exec(format!("use {db}"))?;
@@ -1275,20 +1267,14 @@ mod async_tests {
             let taos = pool.get().await.context("taos connection error")?;
             // log taos memory location
             log::debug!("taos: {:p}", &taos);
-            let r = taos.exec("select server_version()").await;
-            match r {
-                Ok(r) => {
-                    log::debug!("rows: {:?}", r);
-                }
-                Err(e) => {
-                    log::error!("error: {:?}", e);
-                }
-            }
+            let version: Option<String> = taos.query_one("select server_version()").await?;
+            assert!(!version.expect("server version row").is_empty());
+            assert_eq!(pool.status().size, 1);
+            assert_eq!(pool.status().available, 0);
             drop(taos);
 
-            if i < max_time - 1 {
-                tokio::time::sleep(tokio::time::Duration::from_secs(3)).await;
-            }
+            // 归还连接是同步操作；下一次 get 会执行 recycle/ping，无需等待时钟。
+            assert_eq!(pool.status().available, 1);
         }
 
         Ok(())

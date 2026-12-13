@@ -10,18 +10,30 @@ pub(crate) mod infra;
 pub use asyn::Error;
 pub use asyn::ResultSet;
 pub(crate) use asyn::WsTaos;
-pub(crate) use infra::WsConnReq;
 
-use crate::TaosBuilder;
+use crate::connection::ConnectionOptions;
 
 #[derive(Debug)]
 pub struct Taos {
-    pub(crate) dsn: TaosBuilder,
-    pub(crate) async_client: OnceCell<WsTaos>,
-    pub(crate) async_sml: OnceCell<crate::schemaless::WsTaos>,
+    options: ConnectionOptions,
+    async_client: OnceCell<WsTaos>,
+    async_sml: OnceCell<crate::schemaless::WsTaos>,
 }
 
 impl Taos {
+    pub(crate) fn new(options: ConnectionOptions) -> Self {
+        Self {
+            options,
+            async_client: OnceCell::new(),
+            async_sml: OnceCell::new(),
+        }
+    }
+
+    pub(crate) async fn options_for_current_database(&self) -> RawResult<ConnectionOptions> {
+        let database = self.query_one("select database()").await?;
+        Ok(self.options.for_database(database))
+    }
+
     /// Retire an initialized WebSocket query session and fail its pending IO.
     /// The caller must stop active server queries separately; closing a socket
     /// alone is not a server-side query cancellation acknowledgement.
@@ -39,7 +51,7 @@ impl Taos {
         if let Some(ws) = self.async_client.get() {
             ws
         } else {
-            let async_client = WsTaos::from_wsinfo(&self.dsn).await.unwrap();
+            let async_client = WsTaos::from_wsinfo(&self.options).await.unwrap();
             self.async_client.get_or_init(|| async_client)
         }
     }
@@ -57,7 +69,7 @@ impl taos_query::AsyncQueryable for Taos {
         if let Some(ws) = self.async_client.get() {
             ws.s_query(sql.as_ref()).await
         } else {
-            let async_client = WsTaos::from_wsinfo(&self.dsn).await?;
+            let async_client = WsTaos::from_wsinfo(&self.options).await?;
             self.async_client
                 .get_or_init(|| async_client)
                 .s_query(sql.as_ref())
@@ -73,7 +85,7 @@ impl taos_query::AsyncQueryable for Taos {
         if let Some(ws) = self.async_client.get() {
             ws.s_query_with_req_id(sql.as_ref(), req_id).await
         } else {
-            let async_client = WsTaos::from_wsinfo(&self.dsn).await?;
+            let async_client = WsTaos::from_wsinfo(&self.options).await?;
             self.async_client
                 .get_or_init(|| async_client)
                 .s_query_with_req_id(sql.as_ref(), req_id)
@@ -85,7 +97,7 @@ impl taos_query::AsyncQueryable for Taos {
         if let Some(ws) = self.async_client.get() {
             ws.write_meta(raw).await
         } else {
-            let async_client = WsTaos::from_wsinfo(&self.dsn).await?;
+            let async_client = WsTaos::from_wsinfo(&self.options).await?;
             self.async_client
                 .get_or_init(|| async_client)
                 .write_meta(raw)
@@ -97,7 +109,7 @@ impl taos_query::AsyncQueryable for Taos {
         if let Some(ws) = self.async_client.get() {
             ws.write_raw_block(block).await
         } else {
-            let async_client = WsTaos::from_wsinfo(&self.dsn).await?;
+            let async_client = WsTaos::from_wsinfo(&self.options).await?;
             self.async_client
                 .get_or_init(|| async_client)
                 .write_raw_block(block)
@@ -113,7 +125,7 @@ impl taos_query::AsyncQueryable for Taos {
         if let Some(ws) = self.async_client.get() {
             ws.write_raw_block_with_req_id(block, req_id).await
         } else {
-            let async_client = WsTaos::from_wsinfo(&self.dsn).await?;
+            let async_client = WsTaos::from_wsinfo(&self.options).await?;
             self.async_client
                 .get_or_init(|| async_client)
                 .write_raw_block_with_req_id(block, req_id)
@@ -125,7 +137,7 @@ impl taos_query::AsyncQueryable for Taos {
         if let Some(ws) = self.async_sml.get() {
             ws.s_put(data).await
         } else {
-            let async_sml = crate::schemaless::WsTaos::from_wsinfo(&self.dsn).await?;
+            let async_sml = crate::schemaless::WsTaos::from_wsinfo(&self.options).await?;
             self.async_sml.get_or_init(|| async_sml).s_put(data).await
         }
     }

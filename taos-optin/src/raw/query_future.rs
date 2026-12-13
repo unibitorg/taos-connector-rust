@@ -10,14 +10,15 @@ use std::task::{Context, Poll, Waker};
 use std::time::{Duration, Instant};
 
 use crate::into_c_str::IntoCStr;
-use crate::types::TAOS_RES;
-use crate::{RawRes, RawTaos};
+use crate::types::{TAOS, TAOS_RES};
+use crate::RawRes;
 use taos_query::prelude::RawError;
 
 use super::ApiEntry;
 
-pub struct QueryFuture<'a> {
-    raw: RawTaos,
+pub(crate) struct QueryFuture<'a> {
+    connection: *mut TAOS,
+    api: Arc<ApiEntry>,
     sql: Cow<'a, CStr>,
     state: Arc<UnsafeCell<State>>,
 }
@@ -34,9 +35,9 @@ struct State {
 }
 
 impl State {
-    pub fn new(api: Arc<ApiEntry>) -> Self {
+    fn new(api: Arc<ApiEntry>) -> Self {
         State {
-            api: api.clone(),
+            api,
             result: None,
             waiting: false,
             time: Instant::now(),
@@ -134,7 +135,8 @@ impl<'a> Future for QueryFuture<'a> {
                 sql: self.sql.as_ptr() as _,
                 waker: cx.waker().clone(),
             });
-            self.raw.query_a(
+            self.api.query_a(
+                self.connection,
                 self.sql.as_ref(),
                 taos_optin_query_future_callback as _,
                 Box::into_raw(param) as *mut _,
@@ -144,15 +146,22 @@ impl<'a> Future for QueryFuture<'a> {
     }
 }
 impl<'a> QueryFuture<'a> {
-    /// Create a new `TimerFuture` which will complete after the provided
-    /// timeout.
-    pub fn new(taos: RawTaos, sql: impl IntoCStr<'a>) -> Self {
-        let state = Arc::new(UnsafeCell::new(State::new(taos.c.clone())));
+    /// 持有动态库与连接指针，由静态 FFI 回调完成查询。
+    ///
+    /// # Safety
+    /// 调用者必须提供属于 api 的有效连接，并保证连接在查询期间保持打开。
+    pub(super) unsafe fn new(
+        api: Arc<ApiEntry>,
+        connection: *mut TAOS,
+        sql: impl IntoCStr<'a>,
+    ) -> Self {
+        let state = Arc::new(UnsafeCell::new(State::new(api.clone())));
         let sql = sql.into_c_str();
         tracing::trace!("query with: {}", sql.to_str().unwrap_or("<...>"));
 
         QueryFuture {
-            raw: taos,
+            connection,
+            api,
             sql,
             state,
         }

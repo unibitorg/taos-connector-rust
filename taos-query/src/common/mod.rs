@@ -1,5 +1,6 @@
 mod describe;
 mod field;
+pub mod schema;
 // mod opts;
 mod precision;
 pub mod raw;

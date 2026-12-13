@@ -1,45 +1,15 @@
 use std::time::Duration;
 
+use crate::connection::WsConnReq;
+
 use serde::{Deserialize, Serialize};
-use serde_with::serde_as;
-use serde_with::NoneAsEmptyString;
+use serde_with::{serde_as, NoneAsEmptyString};
 use taos_query::prelude::RawError;
 
 pub type ReqId = u64;
 
 /// Type for result ID.
 pub type ResId = u64;
-
-#[serde_as]
-#[derive(Debug, Serialize, Default, Clone)]
-pub struct WsConnReq {
-    pub(crate) user: Option<String>,
-    pub(crate) password: Option<String>,
-    #[serde_as(as = "NoneAsEmptyString")]
-    pub(crate) db: Option<String>,
-    #[serde(skip_serializing_if = "Option::is_none")]
-    pub(crate) mode: Option<i32>,
-}
-
-impl WsConnReq {
-    #[cfg(test)]
-    pub fn new(
-        user: impl Into<String>,
-        password: impl Into<String>,
-        db: impl Into<String>,
-    ) -> Self {
-        Self {
-            user: Some(user.into()),
-            password: Some(password.into()),
-            db: Some(db.into()),
-            mode: None,
-        }
-    }
-    // pub fn with_database(mut self, db: impl Into<String>) -> Self {
-    //     self.db = Some(db.into());
-    //     self
-    // }
-}
 
 #[derive(Debug, Serialize, Clone, Copy)]
 pub struct WsResArgs {
@@ -88,7 +58,10 @@ mod tests {
     fn test_serde_send() {
         let s = WsSend::Conn {
             req_id: 1,
-            req: WsConnReq::new("root", "taosdata", "db"),
+            req: WsConnReq {
+                db: Some("db".into()),
+                ..WsConnReq::new("root", "taosdata")
+            },
         };
         let v = serde_json::to_value(s).unwrap();
         let j = serde_json::json!({

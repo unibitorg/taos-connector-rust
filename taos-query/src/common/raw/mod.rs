@@ -42,7 +42,6 @@ mod de;
 mod rows;
 pub use rows::*;
 
-
 #[derive(Debug, Clone, Copy)]
 #[repr(C, packed(1))]
 struct Header {

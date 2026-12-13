@@ -1,9 +1,6 @@
 use super::super::*;
 use super::*;
-use serde::{
-    de::{self, DeserializeSeed, IntoDeserializer, Visitor},
-    forward_to_deserialize_any,
-};
+use serde::de::{self, IntoDeserializer, Visitor};
 
 impl<'de, 'v> serde::de::EnumAccess<'de> for &'v Value {
     type Error = Error;
@@ -16,134 +13,9 @@ impl<'de, 'v> serde::de::EnumAccess<'de> for &'v Value {
     {
         let s = self.strict_as_str();
         Ok((
-            seed.deserialize(StringDeserializer {
-                input: s.to_string(),
-            })?,
+            seed.deserialize(s.to_string().into_deserializer())?,
             UnitOnly,
         ))
-    }
-}
-
-#[derive(Debug, Clone)]
-struct EnumTimestampDeserializer<'v> {
-    value: &'v Value,
-}
-
-impl<'v, 'de> serde::de::EnumAccess<'de> for EnumTimestampDeserializer<'v> {
-    type Error = Error;
-
-    type Variant = VariantTimestampDeserializer;
-
-    fn variant_seed<V>(self, seed: V) -> Result<(V::Value, Self::Variant), Self::Error>
-    where
-        V: DeserializeSeed<'de>,
-    {
-        // let variant = self.value.ty().as_variant_str();
-        // use BorrowedValue::*;
-        match self.value {
-            Value::Timestamp(Timestamp::Microseconds(v)) => Ok((
-                seed.deserialize(StringDeserializer {
-                    input: "Microseconds".to_string(),
-                })
-                .expect(""),
-                VariantTimestampDeserializer { value: *v },
-            )),
-            Value::Timestamp(Timestamp::Milliseconds(v)) => Ok((
-                seed.deserialize(StringDeserializer {
-                    input: "Milliseconds".to_string(),
-                })
-                .expect(""),
-                VariantTimestampDeserializer { value: *v },
-            )),
-            Value::Timestamp(Timestamp::Nanoseconds(v)) => Ok((
-                seed.deserialize(StringDeserializer {
-                    input: "Nanoseconds".to_string(),
-                })
-                .expect(""),
-                VariantTimestampDeserializer { value: *v },
-            )),
-            _ => todo!(),
-        }
-    }
-}
-
-#[derive(Debug, Clone)]
-struct EnumValueDeserializer<'v> {
-    value: &'v Value,
-}
-
-#[derive(Clone)]
-struct StringDeserializer {
-    input: String,
-}
-
-impl<'de> de::Deserializer<'de> for StringDeserializer {
-    type Error = Error;
-
-    fn deserialize_any<V>(self, visitor: V) -> Result<V::Value, Self::Error>
-    where
-        V: Visitor<'de>,
-    {
-        visitor.visit_string(self.input)
-    }
-
-    forward_to_deserialize_any! {
-        bool u8 u16 u32 u64 i8 i16 i32 i64 f32 f64 char str string unit option
-        seq bytes byte_buf map unit_struct newtype_struct
-        tuple_struct struct tuple enum identifier ignored_any
-    }
-}
-impl<'de, 'v: 'de> serde::de::EnumAccess<'de> for EnumValueDeserializer<'v> {
-    type Error = Error;
-
-    type Variant = Self;
-
-    fn variant_seed<V>(self, seed: V) -> Result<(V::Value, Self::Variant), Self::Error>
-    where
-        V: DeserializeSeed<'de>,
-    {
-        let variant = self.value.ty().as_variant_str();
-
-        Ok((
-            seed.deserialize(StringDeserializer {
-                input: variant.to_string(),
-            })
-            .expect(""),
-            self,
-        ))
-    }
-}
-
-impl<'de, 'v: 'de> de::VariantAccess<'de> for EnumValueDeserializer<'v> {
-    type Error = Error;
-
-    fn unit_variant(self) -> Result<(), Self::Error> {
-        Ok(())
-    }
-
-    fn newtype_variant_seed<T>(self, seed: T) -> Result<T::Value, Self::Error>
-    where
-        T: DeserializeSeed<'de>,
-    {
-        seed.deserialize(self.value)
-    }
-
-    fn tuple_variant<V>(self, _len: usize, _visitor: V) -> Result<V::Value, Self::Error>
-    where
-        V: Visitor<'de>,
-    {
-        todo!()
-    }
-
-    fn struct_variant<V>(
-        self,
-        _fields: &'static [&'static str],
-        _visitor: V,
-    ) -> Result<V::Value, Self::Error>
-    where
-        V: Visitor<'de>,
-    {
-        todo!()
     }
 }
 
@@ -326,11 +198,20 @@ impl<'de, 'v: 'de> serde::de::Deserializer<'de> for &'v Value {
         V: Visitor<'de>,
     {
         if name == "Timestamp" && variants == TIMESTAMP_VARIANTS {
-            return visitor.visit_enum(EnumTimestampDeserializer { value: self });
+            let (variant, value) = match self {
+                Value::Timestamp(Timestamp::Milliseconds(value)) => ("Milliseconds", *value),
+                Value::Timestamp(Timestamp::Microseconds(value)) => ("Microseconds", *value),
+                Value::Timestamp(Timestamp::Nanoseconds(value)) => ("Nanoseconds", *value),
+                _ => return Err(de::Error::custom("expected a timestamp")),
+            };
+            return visitor.visit_enum(EnumValueDeserializer {
+                variant,
+                value: de::value::I64Deserializer::<Error>::new(value),
+            });
         }
         if name == "Value" && variants == VALUE_VARIANTS {
             return visitor.visit_enum(EnumValueDeserializer {
-                // variants,
+                variant: self.ty().as_variant_str(),
                 value: self,
             });
         }
@@ -369,8 +250,6 @@ impl<'de, 'b: 'de> serde::de::IntoDeserializer<'de, Error> for &'b Value {
 #[cfg(test)]
 mod tests {
     use super::*;
-
-    use serde_json::json;
 
     #[test]
     fn value_de_value_ref() {

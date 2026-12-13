@@ -3,7 +3,7 @@ use taos_query::common::SmlData;
 pub(crate) mod infra;
 // pub mod sync;
 
-use crate::TaosBuilder;
+use crate::connection::ConnectionOptions;
 
 use futures::{SinkExt, StreamExt};
 // use scc::HashMap;
@@ -258,7 +258,7 @@ impl WsTaos {
     ///
 
     #[allow(dead_code)]
-    pub(crate) async fn tung_from_wsinfo(info: &TaosBuilder) -> RawResult<Self> {
+    pub(crate) async fn tung_from_wsinfo(info: &ConnectionOptions) -> RawResult<Self> {
         let ws = info.build_stream(info.to_schemaless_url()).await?;
 
         let req_id = 0;
@@ -290,10 +290,9 @@ impl WsTaos {
         };
         let _is_v3 = !version.starts_with('2');
 
-        // use unsafe to transmute
         let login = WsSend::Conn {
             req_id,
-            req: unsafe { std::mem::transmute(info.to_conn_request()) },
+            req: info.to_conn_request(),
         };
         log::trace!("login send: {:?}", login);
         sender
@@ -383,7 +382,7 @@ impl WsTaos {
         })
     }
 
-    pub(crate) async fn from_wsinfo(info: &TaosBuilder) -> RawResult<Self> {
+    pub(crate) async fn from_wsinfo(info: &ConnectionOptions) -> RawResult<Self> {
         let ws = info.ws_tool_build_stream(info.to_schemaless_url()).await?;
 
         let req_id = 0;
@@ -419,10 +418,9 @@ impl WsTaos {
         };
         let is_v3 = !version.starts_with('2');
 
-        // use unsafe to transmute
         let login = WsSend::Conn {
             req_id,
-            req: unsafe { std::mem::transmute(info.to_conn_request()) },
+            req: info.to_conn_request(),
         };
         log::trace!("login send: {:?}", login);
         source

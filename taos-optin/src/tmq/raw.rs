@@ -1,4 +1,3 @@
-pub(super) use conf::Conf;
 pub(super) use list::Topics;
 pub(super) use tmq::RawTmq;
 
@@ -11,7 +10,7 @@ pub(super) mod tmq {
 
     use crate::{
         into_c_str::IntoCStr,
-        raw::{ApiEntry, TmqApi},
+        raw::{ApiEntry, TmqConsumerHandle},
         types::{tmq_resp_err_t, tmq_t},
         RawRes, RawResult,
     };
@@ -21,8 +20,7 @@ pub(super) mod tmq {
     #[derive(Debug, Clone)]
     pub(crate) struct RawTmq {
         pub(crate) c: Arc<ApiEntry>,
-        pub(crate) tmq: TmqApi,
-        pub(crate) ptr: *mut tmq_t,
+        pub(crate) consumer: TmqConsumerHandle,
     }
 
     unsafe impl Send for RawTmq {}
@@ -30,12 +28,13 @@ pub(super) mod tmq {
 
     impl RawTmq {
         fn as_ptr(&self) -> *mut tmq_t {
-            self.ptr
+            self.consumer.ptr
         }
         pub(crate) fn subscribe(&mut self, topics: &Topics) -> RawResult<()> {
-            let rsp = unsafe { (self.tmq.tmq_subscribe)(self.as_ptr(), topics.as_ptr()) };
+            let rsp = unsafe { (self.consumer.api.tmq_subscribe)(self.as_ptr(), topics.as_ptr()) };
             if rsp.is_err() {
-                let str = unsafe { CStr::from_ptr((self.tmq.tmq_err2str)(rsp)) }.to_string_lossy();
+                let str = unsafe { CStr::from_ptr((self.consumer.api.tmq_err2str)(rsp)) }
+                    .to_string_lossy();
                 return Err(taos_query::RawError::new(rsp.0, str));
             }
             Ok(())
@@ -43,23 +42,23 @@ pub(super) mod tmq {
 
         pub fn err_as_str(&self, tmq_resp: tmq_resp_err_t) -> String {
             unsafe {
-                CStr::from_ptr((self.tmq.tmq_err2str)(tmq_resp))
+                CStr::from_ptr((self.consumer.api.tmq_err2str)(tmq_resp))
                     .to_string_lossy()
                     .to_string()
             }
         }
 
         pub fn subscription(&self) -> Topics {
-            let tl = Topics::new(self.tmq.list_api);
+            let tl = Topics::new(self.consumer.api.list_api);
 
-            unsafe { (self.tmq.tmq_subscription)(self.as_ptr(), &mut tl.as_ptr()) }
+            unsafe { (self.consumer.api.tmq_subscription)(self.as_ptr(), &mut tl.as_ptr()) }
                 .ok_or("get topic list failed")
                 .expect("get topic should always success");
             tl
         }
 
         pub fn commit_sync(&self, msg: RawRes) -> RawResult<()> {
-            unsafe { (self.tmq.tmq_commit_sync)(self.as_ptr(), msg.as_ptr() as _) }
+            unsafe { (self.consumer.api.tmq_commit_sync)(self.as_ptr(), msg.as_ptr() as _) }
                 .ok_or("commit failed")
         }
 
@@ -69,7 +68,7 @@ pub(super) mod tmq {
             vgroup_id: VGroupId,
             offset: i64,
         ) -> RawResult<()> {
-            if let Some(tmq_commit_offset_sync) = self.tmq.tmq_commit_offset_sync {
+            if let Some(tmq_commit_offset_sync) = self.consumer.api.tmq_commit_offset_sync {
                 unsafe {
                     tmq_commit_offset_sync(
                         self.as_ptr(),
@@ -102,7 +101,7 @@ pub(super) mod tmq {
 
             unsafe {
                 tracing::trace!("commit async with {:p}", msg.as_ptr());
-                (self.tmq.tmq_commit_async)(
+                (self.consumer.api.tmq_commit_async)(
                     self.as_ptr(),
                     msg.as_ptr(),
                     tmq_commit_async_cb,
@@ -118,7 +117,7 @@ pub(super) mod tmq {
             vgroup_id: VGroupId,
             offset: i64,
         ) -> RawResult<()> {
-            if let Some(tmq_commit_offset_async) = self.tmq.tmq_commit_offset_async {
+            if let Some(tmq_commit_offset_async) = self.consumer.api.tmq_commit_offset_async {
                 use std::sync::mpsc::{channel, Sender};
                 let (sender, rx) = channel::<RawResult<()>>();
                 unsafe extern "C" fn tmq_commit_offset_async_cb(
@@ -152,7 +151,7 @@ pub(super) mod tmq {
 
         pub fn poll_timeout(&self, timeout: i64) -> Option<RawRes> {
             tracing::trace!("poll next message with timeout {}", timeout);
-            let res = unsafe { (self.tmq.tmq_consumer_poll)(self.as_ptr(), timeout) };
+            let res = unsafe { (self.consumer.api.tmq_consumer_poll)(self.as_ptr(), timeout) };
             if res.is_null() {
                 None
             } else {
@@ -172,7 +171,7 @@ pub(super) mod tmq {
                 let raw = self.clone();
                 let res = tokio::task::spawn_blocking(move || {
                     let raw = raw;
-                    let res = unsafe { (raw.tmq.tmq_consumer_poll)(raw.as_ptr(), 200) };
+                    let res = unsafe { (raw.consumer.api.tmq_consumer_poll)(raw.as_ptr(), 200) };
                     if res.is_null() {
                         None
                     } else {
@@ -193,13 +192,13 @@ pub(super) mod tmq {
 
         pub fn unsubscribe(&mut self) {
             unsafe {
-                (self.tmq.tmq_unsubscribe)(self.as_ptr());
+                (self.consumer.api.tmq_unsubscribe)(self.as_ptr());
             }
         }
 
         pub fn get_topic_assignment(&self, topic_name: &str) -> Vec<Assignment> {
             let pt: *mut *mut Assignment = Box::into_raw(Box::new(std::ptr::null_mut()));
-            if let Some(tmq_get_topic_assignment) = self.tmq.tmq_get_topic_assignment {
+            if let Some(tmq_get_topic_assignment) = self.consumer.api.tmq_get_topic_assignment {
                 let mut num: i32 = 0;
 
                 let tmq_resp = unsafe {
@@ -227,7 +226,7 @@ pub(super) mod tmq {
             offset: i64,
         ) -> RawResult<()> {
             let tmq_resp;
-            if let Some(tmq_offset_seek) = self.tmq.tmq_offset_seek {
+            if let Some(tmq_offset_seek) = self.consumer.api.tmq_offset_seek {
                 tmq_resp = unsafe {
                     tmq_offset_seek(
                         self.as_ptr(),
@@ -256,7 +255,7 @@ pub(super) mod tmq {
 
         pub fn committed(&self, topic_name: &str, vgroup_id: VGroupId) -> RawResult<i64> {
             let tmq_resp;
-            if let Some(tmq_committed) = self.tmq.tmq_committed {
+            if let Some(tmq_committed) = self.consumer.api.tmq_committed {
                 tmq_resp = unsafe {
                     tmq_committed(self.as_ptr(), topic_name.into_c_str().as_ptr(), vgroup_id)
                 };
@@ -285,7 +284,7 @@ pub(super) mod tmq {
 
         pub fn position(&self, topic_name: &str, vgroup_id: VGroupId) -> RawResult<i64> {
             let tmq_resp;
-            if let Some(tmq_position) = self.tmq.tmq_position {
+            if let Some(tmq_position) = self.consumer.api.tmq_position {
                 tmq_resp = unsafe {
                     tmq_position(self.as_ptr(), topic_name.into_c_str().as_ptr(), vgroup_id)
                 };
@@ -314,142 +313,8 @@ pub(super) mod tmq {
 
         pub fn close(&mut self) {
             unsafe {
-                (self.tmq.tmq_consumer_close)(self.as_ptr());
+                (self.consumer.api.tmq_consumer_close)(self.as_ptr());
             }
-        }
-    }
-}
-
-pub(super) mod conf {
-    use crate::{
-        raw::TmqConfApi,
-        types::{tmq_conf_t, tmq_t},
-    };
-    // use taos_error::*;
-
-    use crate::*;
-    use taos_query::Dsn;
-
-    /* tmq conf */
-    #[derive(Debug)]
-    pub struct Conf {
-        api: TmqConfApi,
-        ptr: *mut tmq_conf_t,
-    }
-
-    impl Conf {
-        pub(crate) fn as_ptr(&self) -> *mut tmq_conf_t {
-            self.ptr
-        }
-        pub(crate) fn new(api: TmqConfApi) -> Self {
-            Self {
-                api,
-                ptr: unsafe { api.new() },
-            }
-            .disable_auto_commit()
-            .enable_heartbeat_background()
-            .disable_snapshot()
-            .with_table_name()
-        }
-
-        pub(crate) fn from_dsn(dsn: &Dsn, api: TmqConfApi) -> RawResult<Self> {
-            let mut conf = Self::new(api);
-            macro_rules! _set_opt {
-                ($f:ident, $c:literal) => {
-                    if let Some($f) = &dsn.$f {
-                        conf.set(format!("td.connect.{}", $c), format!("{}", $f))?;
-                    }
-                };
-                ($f:ident) => {
-                    if let Some($f) = &dsn.$f {
-                        conf.set(format!("td.connect.{}", stringify!($c)), format!("{}", $f))?;
-                    }
-                };
-            }
-
-            _set_opt!(username, "user");
-            _set_opt!(password, "pass");
-            _set_opt!(subject, "db");
-
-            if let Some(addr) = dsn.addresses.first() {
-                if let Some(host) = addr.host.as_ref() {
-                    conf.set("td.connect.ip", host)?;
-                }
-                if let Some(port) = addr.port.as_ref() {
-                    conf.set("td.connect.port", format!("{port}"))?;
-                }
-            }
-
-            // todo: do explicitly param name filter.
-            conf.with(dsn.params.iter().filter(|(k, _)| k.contains('.')))
-        }
-
-        pub fn disable_auto_commit(mut self) -> Self {
-            self.set("enable.auto.commit", "false")
-                .expect("set group.id should always be ok");
-            self
-        }
-
-        pub(crate) fn enable_heartbeat_background(mut self) -> Self {
-            tracing::trace!("[tmq-conf] enable heartbeat in the background");
-            let _ = self.set("enable.heartbeat.background", "true");
-            self
-        }
-
-        #[allow(dead_code)]
-        pub(crate) fn enable_snapshot(mut self) -> Self {
-            tracing::trace!("[tmq-conf] enable snapshot");
-            self.set("experimental.snapshot.enable", "true")
-                .expect("enable experimental snapshot");
-            self
-        }
-
-        pub(crate) fn disable_snapshot(mut self) -> Self {
-            self.set("experimental.snapshot.enable", "false")
-                .expect("disable experimental snapshot");
-            self
-        }
-
-        pub fn with_table_name(mut self) -> Self {
-            tracing::trace!("set msg.with.table.name as true");
-            self.set("msg.with.table.name", "true")
-                .expect("set group.id should always be ok");
-            self
-        }
-        // pub fn without_table_name(mut self) -> Self {
-        //     self.set("msg.with.table.name", "false")
-        //         .expect("set group.id should always be ok");
-        //     self
-        // }
-
-        pub(crate) fn with<K: AsRef<str>, V: AsRef<str>>(
-            mut self,
-            iter: impl Iterator<Item = (K, V)>,
-        ) -> RawResult<Self> {
-            for (k, v) in iter {
-                self.set(k, v)?;
-            }
-            Ok(self)
-        }
-
-        fn set<K: AsRef<str>, V: AsRef<str>>(&mut self, key: K, value: V) -> RawResult<&mut Self> {
-            unsafe { self.api.set(self.as_ptr(), key.as_ref(), value.as_ref()) }.map(|_| self)
-        }
-
-        // pub(crate) fn with_auto_commit_cb(&mut self, cb: tmq_commit_cb, param: *mut c_void) {
-        //     unsafe {
-        //         self.api.auto_commit_cb(self.as_ptr(), cb, param);
-        //     }
-        // }
-
-        pub(crate) fn build(&self) -> RawResult<*mut tmq_t> {
-            unsafe { self.api.consumer(self.as_ptr()) }
-        }
-    }
-
-    impl Drop for Conf {
-        fn drop(&mut self) {
-            unsafe { self.api.destroy(self.as_ptr()) };
         }
     }
 }
