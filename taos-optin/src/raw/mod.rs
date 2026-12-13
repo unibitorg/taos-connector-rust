@@ -32,6 +32,9 @@ use crate::{
 use self::query_future::QueryFuture;
 
 mod query_future;
+pub(crate) mod tmq_config;
+
+use tmq_config::TmqConfig;
 
 lazy_static::lazy_static! {
     static ref RAW_LIBRARIES: Mutex<HashMap<PathBuf, Arc<Library>>> = Mutex::new(HashMap::new());
@@ -161,7 +164,7 @@ pub struct ApiEntry {
     // stmt
     pub(crate) stmt: StmtApi,
     //  tmq
-    pub(crate) tmq: Option<TmqApi>,
+    tmq: Option<TmqApi>,
 
     // sml
     taos_schemaless_insert_raw: Option<
@@ -211,6 +214,13 @@ pub struct ApiEntry {
             req_id: u64,
         ) -> *mut TAOS_RES,
     >,
+}
+
+/// 已创建的 TMQ 消费者句柄及其静态函数表。
+#[derive(Debug, Clone, Copy)]
+pub(crate) struct TmqConsumerHandle {
+    pub(crate) api: TmqApi,
+    pub(crate) ptr: *mut tmq_t,
 }
 
 #[derive(Debug, Clone, Copy)]
@@ -492,6 +502,23 @@ const fn default_lib_name() -> &'static str {
 }
 
 impl ApiEntry {
+    pub(crate) fn configure_tmq(&self, dsn: &taos_query::Dsn) -> Result<TmqConfig, RawError> {
+        let api = self
+            .tmq
+            .ok_or_else(|| RawError::from_string("tmq api is not available"))?;
+        TmqConfig::from_dsn(dsn, api.conf_api)
+    }
+
+    pub(crate) fn new_tmq_consumer(&self, conf: &TmqConfig) -> Result<TmqConsumerHandle, RawError> {
+        let api = self
+            .tmq
+            .ok_or_else(|| RawError::from_string("tmq api is not available"))?;
+        Ok(TmqConsumerHandle {
+            api,
+            ptr: conf.build()?,
+        })
+    }
+
     pub fn open_default() -> Result<Self, dlopen2::Error> {
         let lib_env = "TAOS_LIBRARY_PATH";
         let path = if let Some(path) = std::env::var_os(lib_env) {
@@ -835,6 +862,303 @@ impl ApiEntry {
     pub(crate) fn free_result(&self, res: *mut c_void) {
         unsafe { (self.taos_free_result)(res) }
     }
+
+    fn query_a(
+        &self,
+        connection: *mut TAOS,
+        sql: &CStr,
+        callback: taos_async_query_cb,
+        param: *mut c_void,
+    ) {
+        unsafe { (self.taos_query_a)(connection, sql.as_ptr(), callback, param) }
+    }
+}
+
+impl ApiEntry {
+    fn fetch_raw_block(&self, res: *mut TAOS_RES) -> Result<Option<*mut c_void>, RawError> {
+        let fetch = self.taos_fetch_raw_block.ok_or_else(|| {
+            RawError::from_string("Current version does not support fetch raw block")
+        })?;
+        let mut block = std::ptr::null_mut();
+        let mut rows = 0;
+        let code = Code::from(unsafe { fetch(res, &mut rows, &mut block) });
+        if !code.success() {
+            return Err(RawError::new(code, self.err_str(res)));
+        }
+        Ok((rows > 0 && !block.is_null()).then_some(block))
+    }
+
+    fn fetch_raw_block_a(
+        &self,
+        res: *mut TAOS_RES,
+        callback: taos_async_fetch_cb,
+        param: *mut c_void,
+    ) {
+        unsafe { (self.taos_fetch_raw_block_a.unwrap())(res, callback, param) }
+    }
+
+    fn get_table_vgroup_id(
+        &self,
+        connection: *mut TAOS,
+        db: &str,
+        table: &str,
+    ) -> Result<i32, RawError> {
+        if self.taos_get_table_vgId.is_none() {
+            return Err(RawError::from_string(
+                "Current version does not support get table vgId",
+            ));
+        }
+        let db = CString::new(db).unwrap();
+        let table = CString::new(table).unwrap();
+        let mut vg_id = 0;
+        let code = unsafe {
+            (self.taos_get_table_vgId.unwrap())(connection, db.as_ptr(), table.as_ptr(), &mut vg_id)
+        };
+        if code == 0 {
+            Ok(vg_id)
+        } else {
+            Err(self.check(std::ptr::null_mut()).unwrap_err())
+        }
+    }
+
+    fn get_tables_vgroup_ids<T: AsRef<str>>(
+        &self,
+        connection: *mut TAOS,
+        db: &str,
+        tables: &[T],
+    ) -> Result<Vec<i32>, RawError> {
+        if self.taos_get_tables_vgId.is_none() {
+            return Err(RawError::from_string(
+                "Current version does not support get tables vgId",
+            ));
+        }
+        let db = CString::new(db).unwrap();
+        let tables: Vec<_> = tables
+            .iter()
+            .map(|t| CString::new(t.as_ref()).unwrap())
+            .collect();
+        let tables: Vec<_> = tables.iter().map(|t| t.as_ptr()).collect();
+        let mut vg_ids = vec![0; tables.len()];
+        let code = unsafe {
+            (self.taos_get_tables_vgId.unwrap())(
+                connection,
+                db.as_ptr(),
+                tables.as_ptr(),
+                tables.len() as i32,
+                vg_ids.as_mut_ptr(),
+            )
+        };
+        if code == 0 {
+            Ok(vg_ids)
+        } else {
+            Err(self.check(std::ptr::null_mut()).unwrap_err())
+        }
+    }
+
+    fn write_raw_meta(&self, connection: *mut TAOS, meta: raw_data_t) -> Result<(), RawError> {
+        // try 5 times if write_raw_meta fails with 0x2603 error.
+        let tmq_write_raw = self
+            .tmq_write_raw
+            .ok_or_else(|| RawError::from_string("2.x does not support write raw meta"))?;
+        let tmq_err2str = self
+            .tmq
+            .ok_or_else(|| RawError::from_string("tmq api is not available"))?
+            .tmq_err2str;
+        let mut retries = 2;
+        loop {
+            let raw_code = unsafe { tmq_write_raw(connection, meta.clone()) };
+            let code = Code::from(raw_code);
+            if code.success() {
+                return Ok(());
+            }
+            if code != Code::from(0x2603) {
+                let err = unsafe { tmq_err2str(tmq_resp_err_t(raw_code)) };
+                let err = unsafe { std::str::from_utf8_unchecked(CStr::from_ptr(err).to_bytes()) };
+                if err == "success" {
+                    return Err(RawError::from_code(code));
+                }
+                return Err(taos_query::prelude::RawError::new(code, err));
+            }
+            tracing::trace!("received error code 0x2603, try once");
+            retries -= 1;
+            if retries == 0 {
+                let err = unsafe { tmq_err2str(tmq_resp_err_t(raw_code)) };
+                let err = unsafe { std::str::from_utf8_unchecked(CStr::from_ptr(err).to_bytes()) };
+                if err == "success" {
+                    return Err(RawError::from_code(code));
+                }
+                return Err(taos_query::prelude::RawError::new(code, err));
+            }
+        }
+    }
+
+    fn write_raw_block(&self, connection: *mut TAOS, block: &RawBlock) -> Result<(), RawError> {
+        let nrows = block.nrows();
+        let name = block
+            .table_name()
+            .ok_or_else(|| RawError::new(Code::FAILED, "raw block should have table name"))?;
+        let ptr = block.as_raw_bytes().as_ptr();
+        if let Some(f) = self.taos_write_raw_block_with_fields {
+            let tmq_err2str = self
+                .tmq
+                .ok_or_else(|| RawError::from_string("tmq api is not available"))?
+                .tmq_err2str;
+            let fields: Vec<_> = block.fields().into_iter().map(|f| f.to_c_field()).collect();
+            let code = unsafe {
+                f(
+                    connection,
+                    nrows as _,
+                    ptr as _,
+                    name.into_c_str().as_ptr(),
+                    fields.as_ptr() as _,
+                    fields.len() as _,
+                )
+            };
+            if code == 0 {
+                Ok(())
+            } else {
+                let err = unsafe { tmq_err2str(tmq_resp_err_t(code)) };
+                let err = unsafe { std::str::from_utf8_unchecked(CStr::from_ptr(err).to_bytes()) };
+                if err == "success" {
+                    return Err(RawError::from_code(code));
+                }
+                Err(taos_query::prelude::RawError::new(Code::from(code), err))
+            }
+        } else if let Some(f) = self.taos_write_raw_block {
+            err_or!(f(
+                connection,
+                nrows as _,
+                ptr as _,
+                name.into_c_str().as_ptr()
+            ))
+        } else {
+            unimplemented!("2.x does not support write raw block")
+        }
+    }
+
+    fn write_raw_block_with_req_id(
+        &self,
+        connection: *mut TAOS,
+        block: &RawBlock,
+        req_id: u64,
+    ) -> Result<(), RawError> {
+        let nrows = block.nrows();
+        let name = block
+            .table_name()
+            .ok_or_else(|| RawError::new(Code::FAILED, "raw block should have table name"))?;
+        let ptr = block.as_raw_bytes().as_ptr();
+        if let Some(f) = self.taos_write_raw_block_with_fields_with_reqid {
+            let fields: Vec<_> = block.fields().into_iter().map(|f| f.to_c_field()).collect();
+            let code = unsafe {
+                f(
+                    connection,
+                    nrows as _,
+                    ptr as _,
+                    name.into_c_str().as_ptr(),
+                    fields.as_ptr() as _,
+                    fields.len() as _,
+                    req_id,
+                )
+            };
+
+            if code == 0 {
+                Ok(())
+            } else {
+                let tmq_err2str = self
+                    .tmq
+                    .ok_or_else(|| RawError::from_string("tmq api is not available"))?
+                    .tmq_err2str;
+                let err = unsafe { tmq_err2str(tmq_resp_err_t(code)) };
+                let err = unsafe { std::str::from_utf8_unchecked(CStr::from_ptr(err).to_bytes()) };
+                if err == "success" {
+                    return Err(RawError::from_code(code));
+                }
+                Err(taos_query::prelude::RawError::new(Code::from(code), err))
+            }
+        } else if let Some(f) = self.taos_write_raw_block_with_reqid {
+            err_or!(f(
+                connection,
+                nrows as _,
+                ptr as _,
+                name.into_c_str().as_ptr(),
+                req_id
+            ))
+        } else {
+            self.write_raw_block(connection, block)
+        }
+    }
+
+    fn tmq_message_type(&self, res: *mut TAOS_RES) -> tmq_res_t {
+        unsafe { (self.tmq.as_ref().unwrap().tmq_get_res_type)(res) }
+    }
+
+    fn tmq_table_name(&self, res: *mut TAOS_RES) -> Option<&str> {
+        unsafe {
+            let c = (self.tmq.as_ref().unwrap().tmq_get_table_name)(res);
+            if c.is_null() {
+                None
+            } else {
+                CStr::from_ptr(c).to_str().ok()
+            }
+        }
+    }
+
+    fn tmq_db_name(&self, res: *mut TAOS_RES) -> Option<&str> {
+        unsafe {
+            let c = (self.tmq.as_ref().unwrap().tmq_get_db_name)(res);
+            if c.is_null() {
+                None
+            } else {
+                CStr::from_ptr(c).to_str().ok()
+            }
+        }
+    }
+
+    fn tmq_topic_name(&self, res: *mut TAOS_RES) -> Option<&str> {
+        unsafe {
+            let c = (self.tmq.as_ref().unwrap().tmq_get_topic_name)(res);
+            if c.is_null() {
+                None
+            } else {
+                CStr::from_ptr(c).to_str().ok()
+            }
+        }
+    }
+
+    fn tmq_vgroup_id(&self, res: *mut TAOS_RES) -> Option<i32> {
+        unsafe {
+            let c = (self.tmq.as_ref().unwrap().tmq_get_vgroup_id)(res);
+            if c == -1 {
+                None
+            } else {
+                Some(c)
+            }
+        }
+    }
+
+    fn tmq_get_json_meta(&self, res: *mut TAOS_RES) -> String {
+        unsafe {
+            let meta = (self.tmq.as_ref().unwrap().tmq_get_json_meta)(res);
+            let meta_cstr = CStr::from_ptr(meta).to_string_lossy().into_owned();
+            (self.tmq.as_ref().unwrap().tmq_free_json_meta)(meta);
+            tracing::debug!(json = meta_cstr, "Received TMQ json meta");
+            meta_cstr
+        }
+    }
+
+    fn tmq_get_raw(&self, res: *mut TAOS_RES) -> RawData {
+        let mut meta = raw_data_t {
+            raw: std::ptr::null_mut(),
+            raw_len: 0,
+            raw_type: 0,
+        };
+        unsafe {
+            let _code = (self.tmq.as_ref().unwrap().tmq_get_raw)(res, &mut meta as _);
+            let raw = RawData::from(&meta);
+            (self.tmq.as_ref().unwrap().tmq_free_raw)(meta);
+            raw
+        }
+    }
 }
 
 #[derive(Debug, Clone)]
@@ -861,27 +1185,7 @@ impl RawTaos {
     }
 
     pub fn get_table_vgroup_id(&self, db: &str, table: &str) -> Result<i32, RawError> {
-        if self.c.taos_get_table_vgId.is_none() {
-            return Err(RawError::from_string(
-                "Current version does not support get table vgId",
-            ));
-        }
-        let db = CString::new(db).unwrap();
-        let table = CString::new(table).unwrap();
-        let mut vg_id = 0;
-        let code = unsafe {
-            (self.c.taos_get_table_vgId.unwrap())(
-                self.as_ptr(),
-                db.as_ptr(),
-                table.as_ptr(),
-                &mut vg_id,
-            )
-        };
-        if code == 0 {
-            Ok(vg_id)
-        } else {
-            Err(self.c.check(std::ptr::null_mut()).unwrap_err())
-        }
+        self.c.get_table_vgroup_id(self.ptr, db, table)
     }
 
     pub fn get_tables_vgroup_ids<T: AsRef<str>>(
@@ -889,32 +1193,7 @@ impl RawTaos {
         db: &str,
         tables: &[T],
     ) -> Result<Vec<i32>, RawError> {
-        if self.c.taos_get_tables_vgId.is_none() {
-            return Err(RawError::from_string(
-                "Current version does not support get tables vgId",
-            ));
-        }
-        let db = CString::new(db).unwrap();
-        let tables: Vec<_> = tables
-            .iter()
-            .map(|t| CString::new(t.as_ref()).unwrap())
-            .collect();
-        let tables: Vec<_> = tables.iter().map(|t| t.as_ptr()).collect();
-        let mut vg_ids = vec![0; tables.len()];
-        let code = unsafe {
-            (self.c.taos_get_tables_vgId.unwrap())(
-                self.as_ptr(),
-                db.as_ptr(),
-                tables.as_ptr(),
-                tables.len() as i32,
-                vg_ids.as_mut_ptr(),
-            )
-        };
-        if code == 0 {
-            Ok(vg_ids)
-        } else {
-            Err(self.c.check(std::ptr::null_mut()).unwrap_err())
-        }
+        self.c.get_tables_vgroup_ids(self.ptr, db, tables)
     }
 
     #[inline]
@@ -952,8 +1231,9 @@ impl RawTaos {
     }
 
     #[inline]
-    pub fn query_async<'a, S: IntoCStr<'a>>(&self, sql: S) -> QueryFuture<'a> {
-        QueryFuture::new(self.clone(), sql)
+    pub(crate) fn query_async<'a, S: IntoCStr<'a>>(&'a self, sql: S) -> QueryFuture<'a> {
+        // Future 的生命周期受连接借用约束；动态库由 Arc 保活。
+        unsafe { QueryFuture::new(self.c.clone(), self.ptr, sql) }
     }
 
     #[inline]
@@ -963,120 +1243,18 @@ impl RawTaos {
         fp: taos_async_query_cb,
         param: *mut c_void,
     ) {
-        unsafe { (self.c.taos_query_a)(self.as_ptr(), sql.into_c_str().as_ptr(), fp, param) }
+        self.c
+            .query_a(self.ptr, sql.into_c_str().as_ref(), fp, param)
     }
-
-    //     #[inline]
-    //     pub fn validate_sql(self, sql: *const c_char) -> Result<(), RawError> {
-    //         let code: Code = unsafe { taos_validate_sql(self.as_ptr(), sql) }.into();
-    //         if code.success() {
-    //             Ok(())
-    //         } else {
-    //             let err = unsafe { taos_errstr(std::ptr::null_mut()) };
-    //             let err = unsafe { std::str::from_utf8_unchecked(CStr::from_ptr(err).to_bytes()) };
-    //             Err(Error::new(code, err))
-    //         }
-    //     }
-
-    //     #[inline]
-    //     pub fn reset_current_db(&self) {
-    //         unsafe { taos_reset_current_db(self.as_ptr()) }
-    //     }
-
-    //     #[inline]
-    //     pub fn server_version(&self) -> &CStr {
-    //         unsafe { CStr::from_ptr(taos_get_server_info(self.as_ptr())) }
-    //     }
-
-    //     #[inline]
-    //     pub fn load_table_info(&self, list: *const c_char) -> Result<(), RawError> {
-    //         err_or!(taos_load_table_info(self.as_ptr(), list))
-    //     }
 
     #[inline]
     pub fn write_raw_meta(&self, meta: raw_data_t) -> Result<(), RawError> {
-        // try 5 times if write_raw_meta fails with 0x2603 error.
-        let tmq_write_raw = self
-            .c
-            .tmq_write_raw
-            .ok_or_else(|| RawError::from_string("2.x does not support write raw meta"))?;
-        let tmq_err2str = self
-            .c
-            .tmq
-            .ok_or_else(|| RawError::from_string("tmq api is not available"))?
-            .tmq_err2str;
-        let mut retries = 2;
-        loop {
-            let raw_code = unsafe { tmq_write_raw(self.as_ptr(), meta.clone()) };
-            let code = Code::from(raw_code);
-            if code.success() {
-                return Ok(());
-            }
-            if code != Code::from(0x2603) {
-                let err = unsafe { tmq_err2str(tmq_resp_err_t(raw_code)) };
-                let err = unsafe { std::str::from_utf8_unchecked(CStr::from_ptr(err).to_bytes()) };
-                if err == "success" {
-                    return Err(RawError::from_code(code));
-                }
-                return Err(taos_query::prelude::RawError::new(code, err));
-            }
-            tracing::trace!("received error code 0x2603, try once");
-            retries -= 1;
-            if retries == 0 {
-                let err = unsafe { tmq_err2str(tmq_resp_err_t(raw_code)) };
-                let err = unsafe { std::str::from_utf8_unchecked(CStr::from_ptr(err).to_bytes()) };
-                if err == "success" {
-                    return Err(RawError::from_code(code));
-                }
-                return Err(taos_query::prelude::RawError::new(code, err));
-            }
-        }
+        self.c.write_raw_meta(self.ptr, meta)
     }
 
     #[inline]
     pub fn write_raw_block(&self, block: &RawBlock) -> Result<(), RawError> {
-        let nrows = block.nrows();
-        let name = block
-            .table_name()
-            .ok_or_else(|| RawError::new(Code::FAILED, "raw block should have table name"))?;
-        let ptr = block.as_raw_bytes().as_ptr();
-        if let Some(f) = self.c.taos_write_raw_block_with_fields {
-            let tmq_err2str = self
-                .c
-                .tmq
-                .ok_or_else(|| RawError::from_string("tmq api is not available"))?
-                .tmq_err2str;
-            let fields: Vec<_> = block.fields().into_iter().map(|f| f.to_c_field()).collect();
-            let code = unsafe {
-                f(
-                    self.as_ptr(),
-                    nrows as _,
-                    ptr as _,
-                    name.into_c_str().as_ptr(),
-                    fields.as_ptr() as _,
-                    fields.len() as _,
-                )
-            };
-            if code == 0 {
-                Ok(())
-            } else {
-                let err = unsafe { tmq_err2str(tmq_resp_err_t(code)) };
-                let err = unsafe { std::str::from_utf8_unchecked(CStr::from_ptr(err).to_bytes()) };
-                if err == "success" {
-                    return Err(RawError::from_code(code));
-                }
-                Err(taos_query::prelude::RawError::new(Code::from(code), err))
-            }
-        } else if let Some(f) = self.c.taos_write_raw_block {
-            err_or!(f(
-                self.as_ptr(),
-                nrows as _,
-                ptr as _,
-                name.into_c_str().as_ptr()
-            ))
-        } else {
-            unimplemented!("2.x does not support write raw block")
-        }
+        self.c.write_raw_block(self.ptr, block)
     }
 
     #[inline]
@@ -1085,51 +1263,7 @@ impl RawTaos {
         block: &RawBlock,
         req_id: u64,
     ) -> Result<(), RawError> {
-        let nrows = block.nrows();
-        let name = block
-            .table_name()
-            .ok_or_else(|| RawError::new(Code::FAILED, "raw block should have table name"))?;
-        let ptr = block.as_raw_bytes().as_ptr();
-        if let Some(f) = self.c.taos_write_raw_block_with_fields_with_reqid {
-            let fields: Vec<_> = block.fields().into_iter().map(|f| f.to_c_field()).collect();
-            let code = unsafe {
-                f(
-                    self.as_ptr(),
-                    nrows as _,
-                    ptr as _,
-                    name.into_c_str().as_ptr(),
-                    fields.as_ptr() as _,
-                    fields.len() as _,
-                    req_id,
-                )
-            };
-
-            if code == 0 {
-                Ok(())
-            } else {
-                let tmq_err2str = self
-                    .c
-                    .tmq
-                    .ok_or_else(|| RawError::from_string("tmq api is not available"))?
-                    .tmq_err2str;
-                let err = unsafe { tmq_err2str(tmq_resp_err_t(code)) };
-                let err = unsafe { std::str::from_utf8_unchecked(CStr::from_ptr(err).to_bytes()) };
-                if err == "success" {
-                    return Err(RawError::from_code(code));
-                }
-                Err(taos_query::prelude::RawError::new(Code::from(code), err))
-            }
-        } else if let Some(f) = self.c.taos_write_raw_block_with_reqid {
-            err_or!(f(
-                self.as_ptr(),
-                nrows as _,
-                ptr as _,
-                name.into_c_str().as_ptr(),
-                req_id
-            ))
-        } else {
-            self.write_raw_block(block)
-        }
+        self.c.write_raw_block_with_req_id(self.ptr, block, req_id)
     }
 
     #[inline]
@@ -1407,43 +1541,29 @@ impl RawRes {
     }
     #[inline]
     fn fetch_raw_block_v3(&self, fields: &[Field]) -> Result<Option<RawBlock>, RawError> {
-        let mut block: *mut c_void = std::ptr::null_mut();
-        let mut num = 0;
-        crate::err_or!(
-            self,
-            (self.c.taos_fetch_raw_block.unwrap())(self.as_ptr(), &mut num as _, &mut block as _),
-            if num > 0 {
-                match self.tmq_message_type() {
-                    tmq_res_t::TMQ_RES_INVALID => {
-                        let mut raw = RawBlock::parse_from_ptr(block as _, self.precision());
-                        raw.with_field_names(fields.iter().map(Field::name));
-                        Some(raw)
-                    }
-                    tmq_res_t::TMQ_RES_DATA | tmq_res_t::TMQ_RES_METADATA => {
-                        let fields = self.fetch_fields();
-
-                        let mut raw = RawBlock::parse_from_ptr(block as _, self.precision());
-
-                        raw.with_field_names(fields.iter().map(Field::name));
-
-                        if let Some(name) = self.tmq_db_name() {
-                            raw.with_database_name(name);
-                        }
-
-                        if let Some(name) = self.tmq_table_name() {
-                            raw.with_table_name(name);
-                        }
-
-                        Some(raw)
-                    }
-                    tmq_res_t::TMQ_RES_TABLE_META => {
-                        todo!()
-                    }
-                }
-            } else {
-                None
+        let Some(block) = self.c.fetch_raw_block(self.ptr)? else {
+            return Ok(None);
+        };
+        let mut raw = unsafe { RawBlock::parse_from_ptr(block as _, self.precision()) };
+        match self.tmq_message_type() {
+            tmq_res_t::TMQ_RES_INVALID => {
+                raw.with_field_names(fields.iter().map(Field::name));
             }
-        )
+            tmq_res_t::TMQ_RES_DATA | tmq_res_t::TMQ_RES_METADATA => {
+                let fields = self.fetch_fields();
+                raw.with_field_names(fields.iter().map(Field::name));
+                if let Some(name) = self.tmq_db_name() {
+                    raw.with_database_name(name);
+                }
+                if let Some(name) = self.tmq_table_name() {
+                    raw.with_table_name(name);
+                }
+            }
+            tmq_res_t::TMQ_RES_TABLE_META => {
+                todo!()
+            }
+        }
+        Ok(Some(raw))
     }
 
     pub fn fetch_raw_block_async(
@@ -1606,29 +1726,19 @@ impl RawRes {
                     param.2.wake()
                 }
             }
-            unsafe {
-                (self.c.taos_fetch_raw_block_a.unwrap())(
-                    self.as_ptr(),
-                    taos_optin_fetch_raw_block_callback as _,
-                    Box::into_raw(param) as *mut _ as _,
-                )
-            };
+            self.c.fetch_raw_block_a(
+                self.ptr,
+                taos_optin_fetch_raw_block_callback,
+                Box::into_raw(param) as *mut _,
+            );
             Poll::Pending
         }
     }
 
     /// Only for tmq.
     pub(crate) fn fetch_raw_message(&self) -> Option<RawBlock> {
-        let mut block: *mut c_void = std::ptr::null_mut();
-        let mut num = 0;
-        unsafe {
-            (self.c.taos_fetch_raw_block.unwrap())(self.as_ptr(), &mut num as _, &mut block as _)
-        };
+        let block = self.c.fetch_raw_block(self.ptr).ok()??;
         let fields = self.fetch_fields();
-
-        if num == 0 || block.is_null() {
-            return None;
-        }
         let mut raw = unsafe { RawBlock::parse_from_ptr(block as _, self.precision()) };
 
         raw.with_field_names(fields.iter().map(Field::name));
@@ -1642,76 +1752,32 @@ impl RawRes {
 
     #[inline]
     pub(crate) fn tmq_message_type(&self) -> tmq_res_t {
-        unsafe { (self.c.tmq.as_ref().unwrap().tmq_get_res_type)(self.as_ptr()) }
+        self.c.tmq_message_type(self.ptr)
     }
     #[inline]
     pub fn tmq_table_name(&self) -> Option<&str> {
-        unsafe {
-            let c = (self.c.tmq.as_ref().unwrap().tmq_get_table_name)(self.as_ptr());
-            if c.is_null() {
-                None
-            } else {
-                CStr::from_ptr(c).to_str().ok()
-            }
-        }
+        self.c.tmq_table_name(self.ptr)
     }
     #[inline]
     pub(crate) fn tmq_db_name(&self) -> Option<&str> {
-        unsafe {
-            let c = (self.c.tmq.as_ref().unwrap().tmq_get_db_name)(self.as_ptr());
-            if c.is_null() {
-                None
-            } else {
-                CStr::from_ptr(c).to_str().ok()
-            }
-        }
+        self.c.tmq_db_name(self.ptr)
     }
     #[inline]
     pub fn tmq_topic_name(&self) -> Option<&str> {
-        unsafe {
-            let c = (self.c.tmq.as_ref().unwrap().tmq_get_topic_name)(self.as_ptr());
-            if c.is_null() {
-                None
-            } else {
-                CStr::from_ptr(c).to_str().ok()
-            }
-        }
+        self.c.tmq_topic_name(self.ptr)
     }
     #[inline]
     pub fn tmq_vgroup_id(&self) -> Option<i32> {
-        unsafe {
-            let c = (self.c.tmq.as_ref().unwrap().tmq_get_vgroup_id)(self.as_ptr());
-            if c == -1 {
-                None
-            } else {
-                Some(c)
-            }
-        }
+        self.c.tmq_vgroup_id(self.ptr)
     }
     #[inline]
     pub(crate) fn tmq_get_json_meta(&self) -> String {
-        unsafe {
-            let meta = (self.c.tmq.as_ref().unwrap().tmq_get_json_meta)(self.as_ptr());
-            let meta_cstr = CStr::from_ptr(meta).to_string_lossy().into_owned();
-            (self.c.tmq.as_ref().unwrap().tmq_free_json_meta)(meta);
-            tracing::debug!(json = meta_cstr, "Received TMQ json meta");
-            meta_cstr
-        }
+        self.c.tmq_get_json_meta(self.ptr)
     }
 
     #[inline]
     pub(crate) fn tmq_get_raw(&self) -> RawData {
-        let mut meta = raw_data_t {
-            raw: std::ptr::null_mut(),
-            raw_len: 0,
-            raw_type: 0,
-        };
-        unsafe {
-            let _code = (self.c.tmq.as_ref().unwrap().tmq_get_raw)(self.as_ptr(), &mut meta as _);
-            let raw = RawData::from(&meta);
-            (self.c.tmq.as_ref().unwrap().tmq_free_raw)(meta);
-            raw
-        }
+        self.c.tmq_get_raw(self.ptr)
     }
 }
 

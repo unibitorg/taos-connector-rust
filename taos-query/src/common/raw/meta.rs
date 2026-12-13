@@ -11,8 +11,7 @@ use serde::{Deserialize, Serialize};
 use serde_repr::{Deserialize_repr, Serialize_repr};
 
 use crate::{
-    common::{Field, Ty},
-    helpers::CompressOptions,
+    common::{schema::CompressOptions, Field, Ty},
     util::Inlinable,
 };
 

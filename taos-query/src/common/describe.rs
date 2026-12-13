@@ -3,7 +3,7 @@ use std::ops::{Deref, DerefMut};
 use itertools::Itertools;
 use serde::{Deserialize, Serialize};
 
-use crate::helpers::ColumnMeta;
+use super::schema::ColumnMeta;
 
 #[derive(Debug, Deserialize, Serialize, Clone, PartialEq, Eq)]
 pub struct Describe(pub(crate) Vec<ColumnMeta>);

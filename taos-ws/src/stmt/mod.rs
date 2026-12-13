@@ -17,8 +17,8 @@ use tokio_tungstenite::tungstenite::protocol::Message;
 use ws_tool::frame::OpCode;
 use ws_tool::Message as WsMessage;
 
+use crate::connection::ConnectionOptions;
 use crate::query::infra::ToMessage;
-use crate::{Taos, TaosBuilder};
 use messages::*;
 
 use std::fmt::Debug;
@@ -54,22 +54,14 @@ type WsSender = tokio::sync::mpsc::Sender<WsMessage<bytes::Bytes>>;
 
 impl Bindable<super::Taos> for Stmt {
     fn init(taos: &super::Taos) -> RawResult<Self> {
-        let mut dsn = taos.dsn.clone();
-        let database: Option<String> = block_in_place_or_global(
-            <Taos as taos_query::AsyncQueryable>::query_one(taos, "select database()"),
-        )?;
-        dsn.database = database;
+        let dsn = block_in_place_or_global(taos.options_for_current_database())?;
         let mut stmt = block_in_place_or_global(Self::from_wsinfo(&dsn))?;
         crate::block_in_place_or_global(stmt.stmt_init())?;
         Ok(stmt)
     }
 
     fn init_with_req_id(taos: &super::Taos, req_id: u64) -> RawResult<Self> {
-        let mut dsn = taos.dsn.clone();
-        let database: Option<String> = block_in_place_or_global(
-            <Taos as taos_query::AsyncQueryable>::query_one(taos, "select database()"),
-        )?;
-        dsn.database = database;
+        let dsn = block_in_place_or_global(taos.options_for_current_database())?;
         let mut stmt = block_in_place_or_global(Self::from_wsinfo(&dsn))?;
         crate::block_in_place_or_global(stmt.taos_stmt_init_with_req_id(req_id))?;
         Ok(stmt)
@@ -121,20 +113,14 @@ impl Bindable<super::Taos> for Stmt {
 #[async_trait::async_trait]
 impl AsyncBindable<super::Taos> for Stmt {
     async fn init(taos: &super::Taos) -> RawResult<Self> {
-        let mut dsn = taos.dsn.clone();
-        let database: Option<String> =
-            <Taos as taos_query::AsyncQueryable>::query_one(taos, "select database()").await?;
-        dsn.database = database;
+        let dsn = taos.options_for_current_database().await?;
         let mut stmt = Self::from_wsinfo(&dsn).await?;
         stmt.stmt_init().await?;
         Ok(stmt)
     }
 
     async fn init_with_req_id(taos: &super::Taos, req_id: u64) -> RawResult<Self> {
-        let mut dsn = taos.dsn.clone();
-        let database: Option<String> =
-            <Taos as taos_query::AsyncQueryable>::query_one(taos, "select database()").await?;
-        dsn.database = database;
+        let dsn = taos.options_for_current_database().await?;
         let mut stmt = Self::from_wsinfo(&dsn).await?;
         stmt.taos_stmt_init_with_req_id(req_id).await?;
         Ok(stmt)
@@ -272,7 +258,7 @@ impl Drop for Stmt {
 
 impl Stmt {
     #[allow(dead_code)]
-    pub(crate) async fn tung_from_wsinfo(info: &TaosBuilder) -> RawResult<Self> {
+    pub(crate) async fn tung_from_wsinfo(info: &ConnectionOptions) -> RawResult<Self> {
         let ws = info.build_stream(info.to_stmt_url()).await?;
 
         let req_id = 0;
@@ -487,7 +473,7 @@ impl Stmt {
         })
     }
 
-    pub(crate) async fn from_wsinfo(info: &TaosBuilder) -> RawResult<Self> {
+    pub(crate) async fn from_wsinfo(info: &ConnectionOptions) -> RawResult<Self> {
         let ws = info.ws_tool_build_stream(info.to_stmt_url()).await?;
 
         let req_id = 0;
@@ -708,7 +694,7 @@ impl Stmt {
     /// ```
     ///
     pub async fn from_dsn(dsn: impl IntoDsn) -> RawResult<Self> {
-        let info = TaosBuilder::from_dsn(dsn)?;
+        let info = ConnectionOptions::from_dsn(dsn)?;
         Self::from_wsinfo(&info).await
     }
 

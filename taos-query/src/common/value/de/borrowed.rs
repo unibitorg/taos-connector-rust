@@ -1,7 +1,7 @@
 use super::super::*;
 use super::*;
 use serde::{
-    de::{self, DeserializeSeed, IntoDeserializer, Visitor},
+    de::{self, IntoDeserializer, Visitor},
     forward_to_deserialize_any,
 };
 
@@ -16,94 +16,6 @@ impl<'b, 'de: 'b> serde::de::EnumAccess<'de> for BorrowedValue<'b> {
     {
         let d = self.strict_as_str().into_deserializer();
         seed.deserialize(d).map(|v| (v, UnitOnly))
-    }
-}
-
-#[derive(Debug, Clone)]
-struct EnumTimestampDeserializer<'b> {
-    value: BorrowedValue<'b>,
-}
-
-#[derive(Debug, Clone)]
-struct EnumValueDeserializer<'b> {
-    value: BorrowedValue<'b>,
-}
-
-impl<'de, 'b: 'de> serde::de::EnumAccess<'de> for EnumValueDeserializer<'b> {
-    type Error = Error;
-
-    type Variant = Self;
-
-    fn variant_seed<V>(self, seed: V) -> Result<(V::Value, Self::Variant), Self::Error>
-    where
-        V: DeserializeSeed<'de>,
-    {
-        return seed
-            .deserialize(self.value.ty().as_variant_str().into_deserializer())
-            .map(|v| (v, self));
-    }
-}
-
-impl<'de, 'b: 'de> de::VariantAccess<'de> for EnumValueDeserializer<'b> {
-    type Error = Error;
-
-    fn unit_variant(self) -> Result<(), Self::Error> {
-        Ok(())
-    }
-
-    fn newtype_variant_seed<T>(self, seed: T) -> Result<T::Value, Self::Error>
-    where
-        T: DeserializeSeed<'de>,
-    {
-        seed.deserialize(self.value)
-    }
-
-    fn tuple_variant<V>(self, _len: usize, _visitor: V) -> Result<V::Value, Self::Error>
-    where
-        V: Visitor<'de>,
-    {
-        todo!()
-    }
-
-    fn struct_variant<V>(
-        self,
-        _fields: &'static [&'static str],
-        _visitor: V,
-    ) -> Result<V::Value, Self::Error>
-    where
-        V: Visitor<'de>,
-    {
-        todo!()
-    }
-}
-
-impl<'b, 'de> serde::de::EnumAccess<'de> for EnumTimestampDeserializer<'b> {
-    type Error = Error;
-
-    type Variant = VariantTimestampDeserializer;
-
-    fn variant_seed<V>(self, seed: V) -> Result<(V::Value, Self::Variant), Self::Error>
-    where
-        V: de::DeserializeSeed<'de>,
-    {
-        // let variant = self.value.ty().as_variant_str();
-        // use BorrowedValue::*;
-
-        match &self.value {
-            BorrowedValue::Timestamp(Timestamp::Microseconds(v)) => Ok((
-                seed.deserialize("Microseconds".into_deserializer())?,
-                VariantTimestampDeserializer { value: *v },
-            )),
-            BorrowedValue::Timestamp(Timestamp::Milliseconds(v)) => Ok((
-                seed.deserialize("Milliseconds".into_deserializer())?,
-                VariantTimestampDeserializer { value: *v },
-            )),
-            BorrowedValue::Timestamp(Timestamp::Nanoseconds(v)) => Ok((
-                seed.deserialize("Nanoseconds".into_deserializer())?,
-                VariantTimestampDeserializer { value: *v },
-            )),
-            _ => todo!(),
-        }
     }
 }
 
@@ -315,11 +227,20 @@ impl<'de, 'b: 'de> serde::de::Deserializer<'de> for BorrowedValue<'de> {
         V: Visitor<'de>,
     {
         if name == "Timestamp" && variants == TIMESTAMP_VARIANTS {
-            return visitor.visit_enum(EnumTimestampDeserializer { value: self });
+            let (variant, value) = match self {
+                BorrowedValue::Timestamp(Timestamp::Milliseconds(value)) => ("Milliseconds", value),
+                BorrowedValue::Timestamp(Timestamp::Microseconds(value)) => ("Microseconds", value),
+                BorrowedValue::Timestamp(Timestamp::Nanoseconds(value)) => ("Nanoseconds", value),
+                _ => return Err(de::Error::custom("expected a timestamp")),
+            };
+            return visitor.visit_enum(EnumValueDeserializer {
+                variant,
+                value: de::value::I64Deserializer::<Error>::new(value),
+            });
         }
         if name == "Value" && variants == VALUE_VARIANTS {
             return visitor.visit_enum(EnumValueDeserializer {
-                // variants,
+                variant: self.ty().as_variant_str(),
                 value: self,
             });
         }
@@ -436,8 +357,6 @@ impl<'de> serde::de::IntoDeserializer<'de, Error> for BorrowedValue<'de> {
 #[cfg(test)]
 mod tests {
     use super::*;
-
-    use serde_json::json;
 
     #[test]
     fn de_value_as_inner() {

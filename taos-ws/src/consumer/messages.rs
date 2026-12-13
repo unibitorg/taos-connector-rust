@@ -13,8 +13,8 @@ use taos_query::prelude::RawError;
 use taos_query::tmq::Assignment;
 use taos_query::tmq::VGroupId;
 
+use crate::connection::WsConnReq;
 use crate::query::infra::ToMessage;
-use crate::query::infra::WsConnReq;
 
 pub type ReqId = u64;
 

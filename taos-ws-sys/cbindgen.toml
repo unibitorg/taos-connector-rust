@@ -1,4 +1,5 @@
 language = "C"
+only_target_dependencies = true
 header = """
 /*
  * Copyright (c) 2022 TAOS Data, Inc. <jhtao@taosdata.com>

@@ -4,7 +4,7 @@
 //! Commonly, you can deserialize a value directly into a [crate::common::Value].
 //!
 use serde::de::value::Error;
-use serde::{de, forward_to_deserialize_any};
+use serde::de::{self, IntoDeserializer};
 
 const TIMESTAMP_VARIANTS: [&str; 3] = ["Milliseconds", "Microseconds", "Nanoseconds"];
 const VALUE_VARIANTS: [&str; 21] = [
@@ -75,28 +75,31 @@ impl<'de> de::VariantAccess<'de> for UnitOnly {
     }
 }
 
-#[derive(Debug, Clone)]
-struct VariantTimestampDeserializer {
-    value: i64,
+struct EnumValueDeserializer<D> {
+    variant: &'static str,
+    value: D,
 }
-impl<'de> de::Deserializer<'de> for VariantTimestampDeserializer {
+
+impl<'de, D> de::EnumAccess<'de> for EnumValueDeserializer<D>
+where
+    D: de::Deserializer<'de, Error = Error>,
+{
     type Error = Error;
+    type Variant = Self;
 
-    fn deserialize_any<V>(self, visitor: V) -> Result<V::Value, Self::Error>
+    fn variant_seed<V>(self, seed: V) -> Result<(V::Value, Self::Variant), Self::Error>
     where
-        V: de::Visitor<'de>,
+        V: de::DeserializeSeed<'de>,
     {
-        visitor.visit_i64(self.value)
-    }
-
-    forward_to_deserialize_any! {
-        bool u8 u16 u32 u64 i8 i16 i32 i64 f32 f64 char str string unit option
-        seq bytes byte_buf map unit_struct newtype_struct
-        tuple_struct struct tuple enum identifier ignored_any
+        let variant = seed.deserialize(self.variant.into_deserializer())?;
+        Ok((variant, self))
     }
 }
 
-impl<'de> de::VariantAccess<'de> for VariantTimestampDeserializer {
+impl<'de, D> de::VariantAccess<'de> for EnumValueDeserializer<D>
+where
+    D: de::Deserializer<'de, Error = Error>,
+{
     type Error = Error;
 
     fn unit_variant(self) -> Result<(), Self::Error> {
@@ -107,14 +110,14 @@ impl<'de> de::VariantAccess<'de> for VariantTimestampDeserializer {
     where
         T: de::DeserializeSeed<'de>,
     {
-        seed.deserialize(self)
+        seed.deserialize(self.value)
     }
 
     fn tuple_variant<V>(self, _len: usize, _visitor: V) -> Result<V::Value, Self::Error>
     where
         V: de::Visitor<'de>,
     {
-        todo!()
+        Err(de::Error::custom("expected a newtype variant, not a tuple"))
     }
 
     fn struct_variant<V>(
@@ -125,7 +128,9 @@ impl<'de> de::VariantAccess<'de> for VariantTimestampDeserializer {
     where
         V: de::Visitor<'de>,
     {
-        todo!()
+        Err(de::Error::custom(
+            "expected a newtype variant, not a struct",
+        ))
     }
 }
 
@@ -133,3 +138,40 @@ mod borrowed;
 mod ref_value;
 
 mod value;
+
+#[cfg(test)]
+mod tests {
+    use crate::common::{BorrowedValue, Timestamp, Value};
+    use serde::Deserialize;
+
+    #[test]
+    fn timestamp_variants_preserve_precision_for_all_ownership_modes() {
+        for timestamp in [
+            Timestamp::Milliseconds(-123),
+            Timestamp::Microseconds(456),
+            Timestamp::Nanoseconds(789),
+        ] {
+            let value = Value::Timestamp(timestamp);
+            assert_eq!(Timestamp::deserialize(value.clone()).unwrap(), timestamp);
+            assert_eq!(Timestamp::deserialize(&value).unwrap(), timestamp);
+            assert_eq!(
+                Timestamp::deserialize(BorrowedValue::Timestamp(timestamp)).unwrap(),
+                timestamp
+            );
+            assert_eq!(Value::deserialize(value.clone()).unwrap(), value);
+            assert_eq!(Value::deserialize(&value).unwrap(), value);
+            assert_eq!(
+                Value::deserialize(BorrowedValue::Timestamp(timestamp)).unwrap(),
+                value
+            );
+        }
+    }
+
+    #[test]
+    fn timestamp_deserialization_rejects_non_timestamp_values() {
+        let value = Value::Int(42);
+        assert!(Timestamp::deserialize(value.clone()).is_err());
+        assert!(Timestamp::deserialize(&value).is_err());
+        assert!(Timestamp::deserialize(BorrowedValue::Int(42)).is_err());
+    }
+}
