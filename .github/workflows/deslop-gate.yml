@@ -1,0 +1,30 @@
+name: Deslop Gate
+
+on:
+  pull_request:
+    branches:
+      - dev
+      - main
+  push:
+    branches:
+      - dev
+      - main
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: ${{ github.workflow }}-${{ github.event.pull_request.number || github.ref }}
+  cancel-in-progress: ${{ !contains(fromJSON('["refs/heads/pre-dev","refs/heads/dev","refs/heads/main"]'), github.ref) }}
+
+jobs:
+  deslop-gate:
+    uses: unibitorg/engineering-standards/.github/workflows/deslop-gate-reusable.yml@main
+    with:
+      allowlist_path: .deslop-allow
+      langs: rust
+      runner_group: ci-unibit-persistent
+      runner_lane_label: ci-unibit-nodocker
+      project_label: ci-project-fluxtrade
+    secrets: inherit
