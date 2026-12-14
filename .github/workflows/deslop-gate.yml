@@ -16,15 +16,32 @@ permissions:
 
 concurrency:
   group: ${{ github.workflow }}-${{ github.event.pull_request.number || github.ref }}
-  cancel-in-progress: ${{ !contains(fromJSON('["refs/heads/pre-dev","refs/heads/dev","refs/heads/main"]'), github.ref) }}
+  cancel-in-progress: ${{ !contains(fromJSON('["refs/heads/dev","refs/heads/main"]'), github.ref) }}
 
 jobs:
   deslop-gate:
-    uses: unibitorg/engineering-standards/.github/workflows/deslop-gate-reusable.yml@main
-    with:
-      allowlist_path: .deslop-allow
-      langs: rust
-      runner_group: ci-unibit-persistent
-      runner_lane_label: ci-unibit-nodocker
-      project_label: ci-project-fluxtrade
-    secrets: inherit
+    name: Deslop Anti-Regression Gate
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
+        with:
+          persist-credentials: false
+
+      - name: Install pinned deslop-please
+        shell: bash
+        env:
+          DESLOP_REV: 18f06e78a695ce50d1a2fb603fc8410e21118b34
+        run: |
+          set -euo pipefail
+          cargo install --locked \
+            --git https://github.com/deterministic-machines/deslop-please \
+            --rev "$DESLOP_REV" \
+            deslop-please
+          deslop-please --version
+
+      - name: Run deslop-please gate (fail-closed)
+        shell: bash
+        run: |
+          set -euo pipefail
+          deslop-please --lang rust --allow .deslop-allow
