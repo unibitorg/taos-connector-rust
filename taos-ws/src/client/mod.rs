@@ -35,7 +35,7 @@ impl Default for ClientConfig {
             window: Default::default(),
             context_take_over: Default::default(),
             extra_headers: Default::default(),
-            set_socket_fn: Box::new(|_| Ok(())),
+            set_socket_fn: Box::new(|stream| stream.set_nodelay(true).map_err(WsError::IOError)),
         }
     }
 }
@@ -651,5 +651,18 @@ mod tests {
             .await
             .expect("default client config must connect without panicking");
         server.await.unwrap();
+    }
+
+    #[test]
+    fn default_client_config_enables_tcp_nodelay() {
+        let listener = std::net::TcpListener::bind("127.0.0.1:0").expect("bind listener");
+        let addr = listener.local_addr().expect("local addr");
+        let stream = std::net::TcpStream::connect(addr).expect("connect stream");
+        let mut config = ClientConfig::default();
+        (config.set_socket_fn)(&stream).expect("set_nodelay");
+        assert!(
+            stream.nodelay().expect("query nodelay"),
+            "default ClientConfig must enable TCP_NODELAY"
+        );
     }
 }
