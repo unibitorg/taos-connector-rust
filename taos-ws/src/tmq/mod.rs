@@ -11,7 +11,7 @@ use tokio::sync::{oneshot, watch};
 
 use tokio::time;
 use tokio_tungstenite::tungstenite::Error as WsError;
-use tokio_tungstenite::{connect_async, tungstenite::protocol::Message};
+use tokio_tungstenite::{connect_async_with_config, tungstenite::protocol::Message};
 
 use crate::infra::ToMessage;
 use crate::WsInfo;
@@ -148,7 +148,7 @@ impl Drop for AsyncTmqBuilder {
 impl AsyncTmqBuilder {
     // pub(crate) fn new
     pub(crate) async fn from_wsinfo(info: &WsInfo) -> Result<Self> {
-        let (ws, _) = connect_async(info.to_stmt_url()).await?;
+        let (ws, _) = connect_async_with_config(info.to_stmt_url(), None, true).await?;
         let req_id = 0;
         let (mut sender, mut reader) = ws.split();
 

@@ -21,7 +21,7 @@ use tokio::sync::{oneshot, watch};
 
 use tokio::time;
 use tokio_tungstenite::tungstenite::Error as WsError;
-use tokio_tungstenite::{connect_async, tungstenite::protocol::Message};
+use tokio_tungstenite::{connect_async_with_config, tungstenite::protocol::Message};
 
 use crate::connection::{ConnectionOptions, WsConnReq};
 use crate::query::asyn::WS_ERROR_NO;
@@ -787,7 +787,9 @@ impl TmqBuilder {
     async fn tung_build_consumer(&self) -> RawResult<Consumer> {
         let url = self.info.to_tmq_url();
         // let (ws, _) = taos_query::block_in_place_or_global(connect_async(url))?;
-        let (ws, _) = connect_async(&url).await.map_err(WsTmqError::from)?;
+        let (ws, _) = connect_async_with_config(&url, None, true)
+            .await
+            .map_err(WsTmqError::from)?;
         let (mut sender, mut reader) = ws.split();
 
         let queries = Arc::new(HashMap::<ReqId, tokio::sync::oneshot::Sender<_>>::new());

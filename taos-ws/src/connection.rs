@@ -213,7 +213,7 @@ impl ConnectionOptions {
         let mut config = WebSocketConfig::default();
         config.max_frame_size = None;
 
-        let res = connect_async_with_config(self.to_ws_url(), Some(config), false)
+        let res = connect_async_with_config(self.to_ws_url(), Some(config), true)
             .await
             .map_err(|err| {
                 let err_string = err.to_string();
@@ -228,7 +228,7 @@ impl ConnectionOptions {
             Ok(res) => res,
             Err(err) => {
                 if err.to_string().contains("404 Not Found") || err.to_string().contains("400") {
-                    connect_async_with_config(&url, Some(config), false)
+                    connect_async_with_config(&url, Some(config), true)
                         .await
                         .map_err(|err| {
                             let err_string = err.to_string();
