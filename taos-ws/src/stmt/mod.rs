@@ -638,11 +638,20 @@ impl Stmt {
                             }
                             OpCode::Ping => {
                                 let bytes = payload.to_vec();
-                                ws2.send(WsMessage{
-                                    code: OpCode::Pong,
-                                    data: bytes.into(),
-                                    close_code: None
-                                }).await.unwrap();
+                                if let Err(err) = ws2
+                                    .send_timeout(
+                                        WsMessage {
+                                            code: OpCode::Pong,
+                                            data: bytes.into(),
+                                            close_code: None,
+                                        },
+                                        Duration::from_secs(1),
+                                    )
+                                    .await
+                                {
+                                    log::warn!("failed to enqueue websocket pong frame: {err}");
+                                    break;
+                                }
                             }
                             OpCode::Pong => {
                                 // do nothing

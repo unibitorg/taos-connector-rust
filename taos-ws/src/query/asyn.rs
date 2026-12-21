@@ -511,6 +511,91 @@ impl From<Error> for RawError {
     }
 }
 
+const PONG_SEND_TIMEOUT: Duration = Duration::from_secs(1);
+
+enum DecodedBinaryFrame {
+    BlockNew {
+        block_version: u16,
+        timing: Duration,
+        block_req_id: ReqId,
+        block_code: u32,
+        block_message: String,
+        result_id: ResId,
+        finished: bool,
+        raw: Vec<u8>,
+    },
+    Block {
+        res_id: ResId,
+        timing: Duration,
+        raw: Vec<u8>,
+    },
+}
+
+fn decode_binary_frame(block: &[u8], is_v3: bool) -> std::io::Result<DecodedBinaryFrame> {
+    use taos_query::util::InlinableRead;
+
+    let mut slice = block;
+    let offset = if is_v3 { 16 } else { 8 };
+    let mut is_block_new = false;
+
+    let timing = if is_v3 {
+        let timing = slice.read_u64()?;
+        if timing == u64::MAX {
+            is_block_new = true;
+            Duration::ZERO
+        } else {
+            Duration::from_nanos(timing)
+        }
+    } else {
+        Duration::ZERO
+    };
+
+    if is_block_new {
+        let _action = slice.read_u64()?;
+        let block_version = slice.read_u16()?;
+        let timing = Duration::from_nanos(slice.read_u64()?);
+        let block_req_id = slice.read_u64()?;
+        let block_code = slice.read_u32()?;
+        let block_message = slice.read_inlined_str::<4>()?;
+        let result_id = slice.read_u64()?;
+        let finished = slice.read_u8()? == 1;
+        let raw = if finished {
+            Vec::new()
+        } else {
+            slice.read_inlined_bytes::<4>()?
+        };
+        return Ok(DecodedBinaryFrame::BlockNew {
+            block_version,
+            timing,
+            block_req_id,
+            block_code,
+            block_message,
+            result_id,
+            finished,
+            raw,
+        });
+    }
+
+    let res_id = slice.read_u64()?;
+    let raw = block
+        .get(offset..)
+        .ok_or_else(|| {
+            std::io::Error::new(
+                std::io::ErrorKind::UnexpectedEof,
+                format!(
+                    "binary frame shorter than header offset {offset} (len={})",
+                    block.len()
+                ),
+            )
+        })?
+        .to_vec();
+    Ok(DecodedBinaryFrame::Block {
+        res_id,
+        timing,
+        raw,
+    })
+}
+
 async fn read_queries(
     mut reader: AsyncDeflateRecv<ReadHalf<BufStream<AsyncStream>>>,
     queries_sender: QueryAgent,
@@ -644,88 +729,77 @@ async fn read_queries(
                         }
                     }
                     OpCode::Binary => {
-                        let block = payload;
-                        let mut slice = block;
-                        use taos_query::util::InlinableRead;
-                        let offset = if is_v3 { 16 } else { 8 };
-
-                        let mut is_block_new : bool = false;
-
-                        let timing = if is_v3 {
-                            let timing = slice.read_u64().unwrap();
-                            if timing == std::u64::MAX {
-                                is_block_new = true;
-                                Duration::ZERO
-                            } else {
-                                Duration::from_nanos(timing as _)
-                            }
-                        } else {
-                            Duration::ZERO
-                        };
-
-                        if is_block_new {
-                            let _action = slice.read_u64().unwrap();
-                            let block_version = slice.read_u16().unwrap();
-                            let timing = Duration::from_nanos(slice.read_u64().unwrap());
-                            let block_req_id = slice.read_u64().unwrap();
-                            let block_code = slice.read_u32().unwrap();
-                            let block_message = slice.read_inlined_str::<4>().unwrap();
-                            let result_id = slice.read_u64().unwrap();
-                            let finished = slice.read_u8().unwrap() == 1;
-                            let result_block : Vec<u8>;
-                            if finished {
-                                result_block = Vec::<u8>::new();
-                            } else {
-                                result_block = slice.read_inlined_bytes::<4>().unwrap();
-                            }
-
-                            if finished && block_code == 0 {
-                                // The binary fetch protocol frees a finished result in taosAdapter.
-                                live_results.remove(&result_id);
-                            }
-                            if let Some((_, sender)) = queries_sender.remove(&block_req_id) {
-                                if sender.send(Ok(QueryReply::plain(WsRecvData::BlockNew {
-                                    block_version,
-                                    timing,
-                                    block_req_id,
-                                    block_code,
-                                    block_message,
-                                    finished,
-                                    raw: result_block.to_vec(),
-                                }))).is_err() {
-                                    log::debug!("req_id {block_req_id}: requester gave up, discarding late BlockNew response");
+                        match decode_binary_frame(payload, is_v3) {
+                            Ok(DecodedBinaryFrame::BlockNew {
+                                block_version,
+                                timing,
+                                block_req_id,
+                                block_code,
+                                block_message,
+                                result_id,
+                                finished,
+                                raw,
+                            }) => {
+                                if finished && block_code == 0 {
+                                    // The binary fetch protocol frees a finished result in taosAdapter.
+                                    live_results.remove(&result_id);
                                 }
-                            } else {
-                                log::warn!("req_id {block_req_id} not detected, message might be lost");
-                            }
-                            continue;
-                        }
-
-                        let res_id = slice.read_u64().unwrap();
-                        if let Some((_, req_id)) =  fetches_sender.remove(&res_id) {
-                            if is_v3 {
-                                // v3
-                                if let Some((_, sender)) = queries_sender.remove(&req_id) {
-                                    log::trace!("send data to fetches with id {}", res_id);
-                                    if sender.send(Ok(QueryReply::plain(WsRecvData::Block { timing, raw: block[offset..].to_vec() }))).is_err() {
-                                        log::debug!("req_id {req_id} res_id {res_id}: requester gave up, discarding late block response");
+                                if let Some((_, sender)) = queries_sender.remove(&block_req_id) {
+                                    if sender
+                                        .send(Ok(QueryReply::plain(WsRecvData::BlockNew {
+                                            block_version,
+                                            timing,
+                                            block_req_id,
+                                            block_code,
+                                            block_message,
+                                            finished,
+                                            raw,
+                                        })))
+                                        .is_err()
+                                    {
+                                        log::debug!("req_id {block_req_id}: requester gave up, discarding late BlockNew response");
                                     }
                                 } else {
-                                    log::warn!("req_id {res_id} not detected, message might be lost");
-                                }
-                            } else {
-                                // v2
-                                if let Some((_, sender)) = queries_sender.remove(&req_id) {
-                                    log::trace!("send data to fetches with id {}", res_id);
-                                    if sender.send(Ok(QueryReply::plain(WsRecvData::BlockV2 { timing, raw: block[offset..].to_vec() }))).is_err() {
-                                        log::debug!("req_id {req_id} res_id {res_id}: requester gave up, discarding late block response");
-                                    }
-                                } else {
-                                    log::warn!("req_id {res_id} not detected, message might be lost");
+                                    log::warn!("req_id {block_req_id} not detected, message might be lost");
                                 }
                             }
-                        } else {
-                            log::warn!("result id {res_id} not found");
+                            Ok(DecodedBinaryFrame::Block {
+                                res_id,
+                                timing,
+                                raw,
+                            }) => {
+                                if let Some((_, req_id)) = fetches_sender.remove(&res_id) {
+                                    let reply = if is_v3 {
+                                        WsRecvData::Block { timing, raw }
+                                    } else {
+                                        WsRecvData::BlockV2 { timing, raw }
+                                    };
+                                    if let Some((_, sender)) = queries_sender.remove(&req_id) {
+                                        log::trace!("send data to fetches with id {}", res_id);
+                                        if sender.send(Ok(QueryReply::plain(reply))).is_err() {
+                                            log::debug!("req_id {req_id} res_id {res_id}: requester gave up, discarding late block response");
+                                        }
+                                    } else {
+                                        log::warn!("req_id {res_id} not detected, message might be lost");
+                                    }
+                                } else {
+                                    log::warn!("result id {res_id} not found");
+                                }
+                            }
+                            Err(error) => {
+                                log::error!(
+                                    "failed to decode TDengine websocket binary response: {error}; payload_bytes={}",
+                                    payload.len()
+                                );
+                                mark_connection_closed(&connection_closed, &close_signal);
+                                fail_all_queries_with_connection_closed(
+                                    &queries_sender,
+                                    format!(
+                                        "TDengine websocket binary response decode failed: {error}"
+                                    ),
+                                );
+                                break 'ws;
+                            }
                         }
                     }
                     OpCode::Close => {
@@ -742,12 +816,33 @@ async fn read_queries(
                         break 'ws;
                     }
                     OpCode::Ping => {
-                        let bytes = payload.to_vec();
-                        ws2.send(WsMessage{
+                        let pong = WsMessage {
                             code: OpCode::Pong,
-                            data: bytes.into(),
-                            close_code: None
-                        }).await.unwrap();
+                            data: payload.to_vec().into(),
+                            close_code: None,
+                        };
+                        tokio::select! {
+                            res = ws2.send_timeout(pong, PONG_SEND_TIMEOUT) => {
+                                if let Err(err) = res {
+                                    log::warn!("failed to enqueue websocket pong frame: {err}");
+                                    mark_connection_closed(&connection_closed, &close_signal);
+                                    fail_all_queries_with_connection_closed(
+                                        &queries_sender,
+                                        format!("websocket pong send failed: {err}"),
+                                    );
+                                    break 'ws;
+                                }
+                            }
+                            _ = close_listener.changed() => {
+                                log::trace!("close reader task while sending pong");
+                                connection_closed.store(true, Ordering::SeqCst);
+                                fail_all_queries_with_connection_closed(
+                                    &queries_sender,
+                                    "close signal received",
+                                );
+                                break 'ws;
+                            }
+                        }
                     }
                     OpCode::Pong => {
                         // do nothing
@@ -1115,11 +1210,21 @@ impl WsTaos {
             let code = header.code;
             match code {
                 OpCode::Text => {
-                    let v: WsRecv = serde_json::from_slice(&payload).unwrap();
+                    let v: WsRecv = serde_json::from_slice(&payload).map_err(|err| {
+                        RawError::new(
+                            WS_ERROR_NO::WEBSOCKET_ERROR.as_code(),
+                            format!("decode login response failed: {err}"),
+                        )
+                    })?;
                     let (_req_id, data, ok) = v.ok();
                     match data {
                         WsRecvData::Conn => ok?,
-                        _ => unreachable!(),
+                        other => {
+                            return Err(RawError::new(
+                                WS_ERROR_NO::WEBSOCKET_ERROR.as_code(),
+                                format!("unexpected login response payload: {other:?}"),
+                            ));
+                        }
                     }
                 }
                 _ => {
