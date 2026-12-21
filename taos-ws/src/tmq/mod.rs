@@ -246,7 +246,13 @@ impl AsyncTmqBuilder {
                                     break;
                                 }
                                 Message::Ping(bytes) => {
-                                    ws2.send(Message::Pong(bytes)).await.unwrap();
+                                    if let Err(err) = ws2
+                                        .send_timeout(Message::Pong(bytes), Duration::from_secs(1))
+                                        .await
+                                    {
+                                        log::warn!("failed to enqueue websocket pong frame: {err}");
+                                        break;
+                                    }
                                 }
                                 Message::Pong(_) => {
                                     // do nothing

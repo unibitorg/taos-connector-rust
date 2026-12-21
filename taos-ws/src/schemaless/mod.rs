@@ -192,11 +192,33 @@ async fn read_queries(
                     }
                     OpCode::Ping => {
                         let bytes = payload.to_vec();
-                        ws2.send(WsMessage{
-                            code: OpCode::Pong,
-                            data: bytes.into(),
-                            close_code: None
-                        }).await.unwrap();
+                        if let Err(err) = ws2
+                            .send_timeout(
+                                WsMessage {
+                                    code: OpCode::Pong,
+                                    data: bytes.into(),
+                                    close_code: None,
+                                },
+                                Duration::from_secs(1),
+                            )
+                            .await
+                        {
+                            log::warn!("failed to enqueue websocket pong frame: {err}");
+                            let mut keys = Vec::new();
+                            for e in queries_sender.iter() {
+                                keys.push(*e.key());
+                            }
+                            let msg = format!("websocket pong send failed: {err}");
+                            for k in keys {
+                                if let Some((_, sender)) = queries_sender.remove(&k) {
+                                    let _ = sender.send(Err(RawError::new(
+                                        WS_ERROR_NO::CONN_CLOSED.as_code(),
+                                        msg.clone(),
+                                    )));
+                                }
+                            }
+                            break 'ws;
+                        }
                     }
                     OpCode::Pong => {
                         // do nothing

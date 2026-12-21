@@ -1184,3 +1184,169 @@ async fn ws_async_data_flow() -> anyhow::Result<()> {
     client.exec(format!("drop database {db}")).await?;
     Ok(())
 }
+
+async fn spawn_reader_with_server_frame(
+    frame: Message,
+    ws_capacity: usize,
+) -> (
+    AsyncDeflateRecv<ReadHalf<BufStream<AsyncStream>>>,
+    tokio::sync::mpsc::Sender<WsMessage<bytes::Bytes>>,
+    tokio::sync::mpsc::Receiver<WsMessage<bytes::Bytes>>,
+    tokio::sync::oneshot::Sender<()>,
+    tokio::sync::oneshot::Receiver<()>,
+    tokio::task::JoinHandle<()>,
+) {
+    let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let addr = listener.local_addr().unwrap();
+    let (go_tx, go_rx) = tokio::sync::oneshot::channel::<()>();
+    let (sent_tx, sent_rx) = tokio::sync::oneshot::channel::<()>();
+    let server = tokio::spawn(async move {
+        let (stream, _) = listener.accept().await.unwrap();
+        let mut ws = tokio_tungstenite::accept_async(stream).await.unwrap();
+        if go_rx.await.is_ok() {
+            let _ = ws.send(frame).await;
+            let _ = sent_tx.send(());
+            while ws.next().await.is_some() {}
+        }
+    });
+
+    let codec = crate::ClientConfig::default()
+        .async_connect_with(
+            format!("ws://{addr}"),
+            ws_tool::codec::AsyncDeflateCodec::check_fn,
+        )
+        .await
+        .unwrap();
+    let (reader, _writer) = codec.split();
+    let (ws2, ws_rx) = tokio::sync::mpsc::channel(ws_capacity);
+    (reader, ws2, ws_rx, go_tx, sent_rx, server)
+}
+
+#[tokio::test]
+async fn ping_when_writer_channel_closed_closes_cleanly_without_panicking() {
+    let (reader, ws2, ws_rx, go_tx, _sent_rx, server) =
+        spawn_reader_with_server_frame(Message::Ping(b"keepalive".to_vec().into()), 8).await;
+    // Simulate writer task having already exited and dropped its receiver.
+    drop(ws_rx);
+
+    let queries: QueryAgent = Arc::new(HashMap::new());
+    let (close_tx, close_rx) = watch::channel(false);
+    let mut observed_close = close_tx.subscribe();
+    let connection_closed = Arc::new(AtomicBool::new(false));
+    let (tx_pending, rx_pending) = query_channel();
+    queries.insert(7, tx_pending);
+
+    let reader_task = tokio::spawn(read_queries(
+        reader,
+        queries.clone(),
+        Arc::new(QueryResMapper::new()),
+        Arc::new(HashMap::new()),
+        ws2,
+        true,
+        close_tx,
+        connection_closed.clone(),
+        close_rx,
+    ));
+    go_tx.send(()).unwrap();
+
+    tokio::time::timeout(Duration::from_secs(2), reader_task)
+        .await
+        .expect("reader task must exit promptly when pong send fails")
+        .expect("reader task must not panic when writer channel is closed");
+    assert!(connection_closed.load(Ordering::SeqCst));
+    assert!(observed_close.changed().await.is_ok());
+    let err = rx_pending
+        .await
+        .expect("pending query must receive connection closed error")
+        .expect_err("pending query must fail on closed connection");
+    assert_eq!(err.code(), WS_ERROR_NO::CONN_CLOSED.as_code());
+    assert!(queries.is_empty());
+    server.abort();
+}
+
+#[tokio::test]
+async fn ping_when_writer_channel_full_respects_close_signal_without_panicking() {
+    let (reader, ws2, _ws_rx, go_tx, sent_rx, server) =
+        spawn_reader_with_server_frame(Message::Ping(b"full-queue".to_vec().into()), 1).await;
+    ws2.try_send(WsMessage {
+        code: OpCode::Text,
+        data: b"backpressure".to_vec().into(),
+        close_code: None,
+    })
+    .unwrap();
+
+    let queries: QueryAgent = Arc::new(HashMap::new());
+    let (close_tx, close_rx) = watch::channel(false);
+    let connection_closed = Arc::new(AtomicBool::new(false));
+    let (tx_pending, rx_pending) = query_channel();
+    queries.insert(11, tx_pending);
+
+    let reader_task = tokio::spawn(read_queries(
+        reader,
+        queries.clone(),
+        Arc::new(QueryResMapper::new()),
+        Arc::new(HashMap::new()),
+        ws2,
+        true,
+        close_tx.clone(),
+        connection_closed.clone(),
+        close_rx,
+    ));
+    go_tx.send(()).unwrap();
+    sent_rx.await.unwrap();
+    let _ = close_tx.send(true);
+
+    tokio::time::timeout(Duration::from_secs(2), reader_task)
+        .await
+        .expect("reader task must unblock on close signal even when pong channel is full")
+        .expect("reader task must not panic when writer channel is full");
+    assert!(connection_closed.load(Ordering::SeqCst));
+    let err = rx_pending
+        .await
+        .expect("pending query must receive connection closed error")
+        .expect_err("pending query must fail on close signal");
+    assert_eq!(err.code(), WS_ERROR_NO::CONN_CLOSED.as_code());
+    server.abort();
+}
+
+#[tokio::test]
+async fn truncated_binary_frame_closes_cleanly_without_panicking() {
+    let (reader, ws2, _ws_rx, go_tx, _sent_rx, server) =
+        spawn_reader_with_server_frame(Message::Binary(vec![0xde, 0xad, 0xbe, 0xef].into()), 8)
+            .await;
+
+    let queries: QueryAgent = Arc::new(HashMap::new());
+    let (close_tx, close_rx) = watch::channel(false);
+    let connection_closed = Arc::new(AtomicBool::new(false));
+    let (tx_pending, rx_pending) = query_channel();
+    queries.insert(19, tx_pending);
+
+    let reader_task = tokio::spawn(read_queries(
+        reader,
+        queries.clone(),
+        Arc::new(QueryResMapper::new()),
+        Arc::new(HashMap::new()),
+        ws2,
+        true,
+        close_tx,
+        connection_closed.clone(),
+        close_rx,
+    ));
+    go_tx.send(()).unwrap();
+
+    tokio::time::timeout(Duration::from_secs(2), reader_task)
+        .await
+        .expect("reader task must exit promptly on truncated binary frame")
+        .expect("reader task must not panic on truncated binary frame");
+    assert!(connection_closed.load(Ordering::SeqCst));
+    let err = rx_pending
+        .await
+        .expect("pending query must receive decode failure")
+        .expect_err("pending query must fail on truncated binary frame");
+    assert_eq!(err.code(), WS_ERROR_NO::CONN_CLOSED.as_code());
+    assert!(
+        err.message().contains("binary response decode failed"),
+        "unexpected error: {err}"
+    );
+    server.abort();
+}
