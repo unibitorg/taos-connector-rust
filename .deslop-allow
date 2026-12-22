@@ -1,19 +1,4 @@
 # 仅允许经逐项复核的误报；每条均为精确 lint/key。
 
-# [FP: 集合适配器] RawBlock 的 rows/into_rows/deserialize 返回行迭代与 Serde 适配器，适配器只访问同一容器的数据；这是容器与其迭代器的固有类型关系，没有两个独立业务模块互相调用。
-tangle taos_query::common::raw::RawBlock,taos_query::common::raw::rows::IntoRowsIter,taos_query::common::raw::rows::RowView,taos_query::common::raw::rows::RowViewOfValue,taos_query::common::raw::rows::RowsIter,taos_query::common::raw::rows::ValueIter
-
-# [FP: 同模块 C ABI 投影] WsError.code 为私有字段；同模块 WsMaybeError::errno 将其转换为 C ABI 的整数错误码，二者共同封装错误对象，未向外暴露可写状态。
-field-leak taosws::WsError::code
-
-# [FP: 同模块 C ABI 投影] WsError.message 为私有 CString；同模块 WsMaybeError::errstr 在错误对象存活期间导出 C ABI 字符指针，增加字符串 getter 不会加强此所有权边界。
-field-leak taosws::WsError::message
-
-# [FP: FFI 资源边界] RawTmq 封装 TDengine TMQ 句柄的订阅、提交、轮询、分区位点及关闭，并处理 C 回调和错误码；多个薄入口对应不同原生操作，调用者无需接触裸指针 ABI。
-shallow-module taos_optin::tmq::raw
-
-# [FP: 协议类型族] 该目录按 17 种 TDengine 列类型实现独立列视图，另含位图、偏移、长度、schema 与转换；文件同属列式二进制布局，按数量搬目录不会形成新的职责边界。
-wide-directory taos-query/src/common/raw/views/
-
 # [FP: 真实连接持续性测试] 该测试已有 #[ignore]，明确通过 100 轮查询和每轮 3 秒实际间隔覆盖真实 TDengine WebSocket 长连接持续性；等待本身是测试负载，Notify 不能替代真实时间，暂停 Tokio 时钟也无法推进外部服务器时钟。
 time-in-test taos_ws::query::asyn::tests::ws_persistent_connection

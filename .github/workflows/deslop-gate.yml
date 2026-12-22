@@ -21,7 +21,9 @@ concurrency:
 jobs:
   deslop-gate:
     name: Deslop Anti-Regression Gate
-    runs-on: ubuntu-latest
+    runs-on:
+      group: ci-unibit-persistent
+      labels: [baremetal, ci-unibit-persistent, ci-unibit-nodocker]
     timeout-minutes: 15
     steps:
       - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
