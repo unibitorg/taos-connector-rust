@@ -5,15 +5,23 @@ use serde::{
     Deserializer,
 };
 
-use crate::{
-    common::{BorrowedValue, Value},
-    RawBlock,
-};
+use super::columns::BlockColumns;
+use crate::common::{BorrowedValue, Value};
 
 pub struct IntoRowsIter<'a> {
-    pub(crate) raw: RawBlock,
-    pub(crate) row: usize,
-    pub(crate) _marker: PhantomData<&'a bool>,
+    raw: BlockColumns,
+    row: usize,
+    _marker: PhantomData<&'a bool>,
+}
+
+impl<'a> IntoRowsIter<'a> {
+    pub(super) fn new(raw: BlockColumns) -> Self {
+        Self {
+            raw,
+            row: 0,
+            _marker: PhantomData,
+        }
+    }
 }
 
 unsafe impl<'a> Send for IntoRowsIter<'a> {}
@@ -29,7 +37,7 @@ impl<'a> Iterator for IntoRowsIter<'a> {
             let row = self.row;
             self.row += 1;
             Some(RowView {
-                raw: unsafe { &*(&self.raw as *const RawBlock) },
+                raw: unsafe { &*(&self.raw as *const BlockColumns) },
                 row,
                 col: 0,
             })
@@ -38,9 +46,9 @@ impl<'a> Iterator for IntoRowsIter<'a> {
 }
 
 pub struct RowsIter<'a> {
-    pub(super) raw: NonNull<RawBlock>,
-    pub(super) row: usize,
-    pub(crate) _marker: PhantomData<&'a usize>,
+    raw: NonNull<BlockColumns>,
+    row: usize,
+    _marker: PhantomData<&'a usize>,
 }
 
 unsafe impl<'a> Send for RowsIter<'a> {}
@@ -65,6 +73,14 @@ impl<'a> Iterator for RowsIter<'a> {
 }
 
 impl<'a> RowsIter<'a> {
+    pub(super) fn new(raw: NonNull<BlockColumns>) -> Self {
+        Self {
+            raw,
+            row: 0,
+            _marker: PhantomData,
+        }
+    }
+
     pub fn values(&mut self) -> ValueIter {
         ValueIter {
             raw: unsafe { self.raw.as_mut() },
@@ -82,7 +98,7 @@ impl<'a> RowsIter<'a> {
 }
 
 pub struct ValueIter<'a> {
-    raw: &'a RawBlock,
+    raw: &'a BlockColumns,
     row: usize,
     col: usize,
 }
@@ -104,7 +120,7 @@ impl<'a> Iterator for ValueIter<'a> {
 }
 
 pub struct RowView<'a> {
-    raw: &'a RawBlock,
+    raw: &'a BlockColumns,
     row: usize,
     col: usize,
 }
@@ -120,7 +136,7 @@ impl<'a> Iterator for RowView<'a> {
                 let col = self.col;
                 self.col += 1;
                 Some((
-                    self.raw.fields.get_unchecked(col).as_str(),
+                    self.raw.names().get_unchecked(col).as_str(),
                     self.raw.get_ref_unchecked(self.row, col),
                 ))
             }
@@ -180,7 +196,7 @@ impl<'a> RowView<'a> {
     // }
 
     fn peek_name(&self) -> Option<&'a str> {
-        self.raw.fields.get(self.col).map(|s| s.as_str())
+        self.raw.names().get(self.col).map(|s| s.as_str())
     }
     // fn peek_value(&self) -> Option<BorrowedValue<'a>> {
     //     self.raw.get_ref(self.row, self.col)
@@ -385,7 +401,7 @@ impl<'de, 'a: 'de> Deserializer<'de> for &mut RowView<'a> {
         V: Visitor<'de>,
     {
         // No field names, just access as sequence.
-        if self.raw.fields.is_empty() {
+        if self.raw.names().is_empty() {
             return visitor.visit_seq(self);
         }
         visitor.visit_map(self)
