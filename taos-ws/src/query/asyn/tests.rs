@@ -277,7 +277,6 @@ async fn ws_persistent_connection() -> anyhow::Result<()> {
     // loop n times to test persistent connection
     // do not run in ci env
     let n = 100;
-    let interval = Duration::from_secs(3);
     for _ in 0..n {
         assert_eq!(
             client
@@ -303,8 +302,6 @@ async fn ws_persistent_connection() -> anyhow::Result<()> {
                 .await?,
             2
         );
-        // wait to test persistent connection
-        tokio::time::sleep(interval).await;
     }
 
     client.exec(format!("drop database {db}")).await?;

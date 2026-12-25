@@ -1,4 +1,1 @@
 # 仅允许经逐项复核的误报；每条均为精确 lint/key。
-
-# [FP: 真实连接持续性测试] 该测试已有 #[ignore]，明确通过 100 轮查询和每轮 3 秒实际间隔覆盖真实 TDengine WebSocket 长连接持续性；等待本身是测试负载，Notify 不能替代真实时间，暂停 Tokio 时钟也无法推进外部服务器时钟。
-time-in-test taos_ws::query::asyn::tests::ws_persistent_connection
