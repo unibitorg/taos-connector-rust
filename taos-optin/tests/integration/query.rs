@@ -8,8 +8,6 @@ use taos_query::util::hex::*;
 fn ws_sync_json() -> anyhow::Result<()> {
     use taos_query::prelude::sync::*;
 
-    unsafe { std::env::set_var("RUST_LOG", "debug") };
-
     let dsn = std::env::var("TEST_DSN").unwrap_or("taos://localhost:6030".to_string());
     let dsn = Dsn::from_str(&dsn)?;
     let client = TaosBuilder::from_dsn(dsn)?.build()?;
