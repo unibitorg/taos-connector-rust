@@ -3,6 +3,10 @@ version: "3.8"
 services:
   td2:
     image: tdengine/tdengine:2.6.0.16
+    ulimits:
+      nofile:
+        soft: 262144
+        hard: 262144
     ports:
       - 16030-16041:16030-16041/tcp
       - 16030-16041:16030-16041/udp
@@ -15,6 +19,10 @@ services:
       - ./tests/cfg/v2/taos.cfg:/etc/taos/taos.cfg
   td3:
     image: tdengine/tdengine:3.0.1.5
+    ulimits:
+      nofile:
+        soft: 262144
+        hard: 262144
     ports:
       - 26030-26041:26030-26041/tcp
       - 26030-26041:26030-26041/udp
