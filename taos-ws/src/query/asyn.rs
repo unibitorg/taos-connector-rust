@@ -35,9 +35,9 @@ use super::messages::*;
 use super::TaosBuilder;
 
 type QueryChannelSender = oneshot::Sender<RawResult<WsRecvData>>;
-type QueryInner = scc::HashMap<ReqId, QueryChannelSender>;
+type QueryInner = dashmap::DashMap<ReqId, QueryChannelSender>;
 type QueryAgent = Arc<QueryInner>;
-type QueryResMapper = scc::HashMap<ResId, ReqId>;
+type QueryResMapper = dashmap::DashMap<ResId, ReqId>;
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum ConnState {
@@ -931,7 +931,7 @@ impl WsQuerySender {
     async fn send_recv(&self, message: WsSend) -> RawResult<WsRecvData> {
         let req_id = message.req_id();
         let (data_tx, data_rx) = oneshot::channel();
-        let _ = self.queries.insert_async(req_id, data_tx).await;
+        let _ = self.queries.insert(req_id, data_tx);
 
         let cleanup = || {
             let res = self.queries.remove(&req_id);
@@ -943,12 +943,12 @@ impl WsQuerySender {
 
         if let WsSend::FetchBlock(args) = message {
             let id = args.id;
-            if self.results.contains_async(&id).await {
+            if self.results.contains_key(&id) {
                 Err(RawError::from_string(format!(
                     "FetchBlock: result id: {id} already exists"
                 )))?;
             }
-            let _ = self.results.insert_async(id, args.req_id).await;
+            let _ = self.results.insert(id, args.req_id);
 
             let cleanup = move || {
                 let res = self.results.remove(&id);
@@ -1173,8 +1173,8 @@ impl ResultSet {
 
     pub async fn stop(&self) {
         println!("Stop result set: {}", self.args.id);
-        if let Some((_, req_id)) = self.sender.results.remove_async(&self.args.id).await {
-            self.sender.queries.remove_async(&req_id).await;
+        if let Some((_, req_id)) = self.sender.results.remove(&self.args.id) {
+            self.sender.queries.remove(&req_id);
         }
 
         let _ = self.sender.send_only(WsSend::FreeResult(self.args)).await;

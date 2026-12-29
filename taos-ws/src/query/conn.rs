@@ -91,8 +91,8 @@ pub fn send_conn_request(
 #[derive(Default, Clone)]
 struct MessageCache {
     next_msg_id: Arc<AtomicU64>,
-    req_to_msg: Arc<scc::HashMap<ReqId, MessageId>>,
-    messages: Arc<scc::HashMap<MessageId, Message>>,
+    req_to_msg: Arc<dashmap::DashMap<ReqId, MessageId>>,
+    messages: Arc<dashmap::DashMap<MessageId, Message>>,
 }
 
 impl MessageCache {
@@ -116,9 +116,9 @@ impl MessageCache {
 
     fn messages(&self) -> Vec<Message> {
         let mut pairs = Vec::with_capacity(self.messages.len());
-        self.messages.scan(|msg_id, msg| {
-            pairs.push((*msg_id, msg.clone()));
-        });
+        for entry in self.messages.iter() {
+            pairs.push((*entry.key(), entry.value().clone()));
+        }
         pairs.sort_unstable_by_key(|(msg_id, _)| *msg_id);
         pairs.into_iter().map(|(_, msg)| msg).collect()
     }
@@ -541,9 +541,9 @@ fn is_disconnect_error(err: &Error) -> bool {
 
 fn cleanup_after_disconnect(query_sender: WsQuerySender) {
     let mut req_ids = Vec::with_capacity(query_sender.queries.len());
-    query_sender.queries.scan(|req_id, _| {
-        req_ids.push(*req_id);
-    });
+    for entry in query_sender.queries.iter() {
+        req_ids.push(*entry.key());
+    }
 
     for req_id in req_ids {
         if let Some((_, sender)) = query_sender.queries.remove(&req_id) {
@@ -560,15 +560,16 @@ fn cleanup_after_reconnect(
 ) {
     let mut req_ids = HashSet::new();
 
-    query_sender.queries.scan(|req_id, _| {
-        if !cache.req_to_msg.contains(req_id) && !stmt2_req_ids.contains(req_id) {
+    for entry in query_sender.queries.iter() {
+        let req_id = entry.key();
+        if !cache.req_to_msg.contains_key(req_id) && !stmt2_req_ids.contains(req_id) {
             req_ids.insert(*req_id);
         }
-    });
+    }
 
-    query_sender.results.scan(|_, req_id| {
-        req_ids.insert(*req_id);
-    });
+    for entry in query_sender.results.iter() {
+        req_ids.insert(*entry.value());
+    }
 
     query_sender.results.clear();
 
