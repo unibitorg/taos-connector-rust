@@ -1,5 +1,9 @@
 [advisories]
 unmaintained = "none"
+ignore = [
+    # Low severity h2 0.3.26 advisory pulled in solely via dev-dependency warp 0.3.7 (test mock WS server).
+    "RUSTSEC-2026-0258",
+]
 
 [licenses]
 allow = [
