@@ -28,6 +28,9 @@ readme = "./README.md"
 repository = "https://github.com/taosdata/taos-connector-rust.git"
 rust-version = "1.90.0"
 
+[profile.dev.package."*"]
+debug = 0
+
 [profile.release]
 lto = true
 panic = "abort"
