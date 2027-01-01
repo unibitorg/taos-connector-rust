@@ -3,7 +3,7 @@ use std::ffi::c_void;
 use bytes::Bytes;
 use itertools::Itertools;
 
-use super::{IsColumnView, NullBits, NullsIter};
+use super::{bytes_from_vec, IsColumnView, NullBits, NullsIter};
 use crate::common::{BorrowedValue, Precision, Timestamp, Ty};
 
 type Item = i64;
@@ -311,7 +311,7 @@ macro_rules! _impl_from_iter {
         $(
             impl<A: Into<Option<Item>>> FromIterator<A> for $view {
                 fn from_iter<T: IntoIterator<Item = A>>(iter: T) -> Self {
-                    let (nulls, mut values): (Vec<bool>, Vec<_>) = iter
+                    let (nulls, values): (Vec<bool>, Vec<_>) = iter
                         .into_iter()
                         .map(|v| match v.into() {
                             Some(v) => (false, v),
@@ -321,28 +321,7 @@ macro_rules! _impl_from_iter {
 
                     Self (View{
                         nulls: NullBits::from_iter(nulls),
-                        data: bytes::Bytes::from({
-                            let (ptr, len, cap) = (values.as_mut_ptr(), values.len(), values.capacity());
-                            std::mem::forget(values);
-
-                            #[cfg(target_endian = "little")]
-                            unsafe {
-                                Vec::from_raw_parts(ptr as *mut u8, len * ITEM_SIZE, cap * ITEM_SIZE)
-                            }
-
-                            #[cfg(target_endian = "big")]
-                            {
-                                let mut bytes = unsafe {
-                                    Vec::from_raw_parts(ptr as *mut u8, len * ITEM_SIZE, cap * ITEM_SIZE)
-                                };
-                                for i in (0..bytes.len()).step_by(ITEM_SIZE) {
-                                    let j = i + ITEM_SIZE;
-                                    let val = Item::from_ne_bytes(&bytes[i..j].try_into().expect("slice with incorrect length"));
-                                    bytes[i..j].copy_from_slice(&val.to_le_bytes());
-                                }
-                                bytes
-                            }
-                        }),
+                        data: bytes_from_vec(values),
                         precision: $precision,
                     })
                 }

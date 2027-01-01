@@ -4,7 +4,7 @@ use std::fmt::Debug;
 use bytes::Bytes;
 use itertools::Itertools;
 
-use super::{IsColumnView, Offsets};
+use super::{bytes_from_vec, IsColumnView, Offsets};
 use crate::common::{BorrowedValue, Ty};
 use crate::prelude::InlinableWrite;
 use crate::util::InlineStr;
@@ -196,16 +196,8 @@ impl VarCharView {
                 offsets.push(-1);
             }
         }
-        let offsets_bytes = unsafe {
-            Vec::from_raw_parts(
-                offsets.as_mut_ptr() as *mut u8,
-                offsets.len() * 4,
-                offsets.capacity() * 4,
-            )
-        };
-        std::mem::forget(offsets);
         VarCharView {
-            offsets: Offsets(offsets_bytes.into()),
+            offsets: Offsets(bytes_from_vec(offsets)),
             data: data.into(),
         }
     }

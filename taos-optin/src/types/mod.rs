@@ -1,4 +1,3 @@
-use std::mem::ManuallyDrop;
 use std::os::raw::*;
 use std::ptr;
 use std::{ffi::CString, fmt::Debug};
@@ -264,7 +263,9 @@ impl TaosMultiBind {
             buffer_length: std::mem::size_of::<T>(),
             length: nulls.len() as _,
             num: nulls.len() as _,
-            is_null: ManuallyDrop::new(nulls).as_ptr() as _,
+            // SAFETY: this struct now owns the boxed slice, which is exactly `num` bytes long;
+            // `Drop for TaosMultiBind` frees it as a `Vec<i8>` of length and capacity `num`.
+            is_null: Box::into_raw(nulls.into_boxed_slice()) as _,
         }
     }
 
@@ -275,18 +276,17 @@ impl TaosMultiBind {
             buffer_length: std::mem::size_of::<i64>(),
             length: nulls.len() as _,
             num: nulls.len() as _,
-            is_null: ManuallyDrop::new(nulls).as_ptr() as _,
+            // SAFETY: this struct now owns the boxed slice, which is exactly `num` bytes long;
+            // `Drop for TaosMultiBind` frees it as a `Vec<i8>` of length and capacity `num`.
+            is_null: Box::into_raw(nulls.into_boxed_slice()) as _,
         }
     }
 
     pub(crate) fn from_binary_vec(values: &[Option<impl AsRef<[u8]>>]) -> Self {
         let mut buffer_length = 0;
         let num = values.len();
-        let mut nulls = ManuallyDrop::new(Vec::with_capacity(num));
-        unsafe { nulls.set_len(num) };
-        nulls.fill(false);
-        let mut length: ManuallyDrop<Vec<i32>> = ManuallyDrop::new(Vec::with_capacity(num));
-        unsafe { length.set_len(num) };
+        let mut nulls = vec![false; num];
+        let mut length = vec![0i32; num];
         for (i, v) in values.iter().enumerate() {
             if let Some(v) = v {
                 let v = v.as_ref();
@@ -298,25 +298,23 @@ impl TaosMultiBind {
                 nulls[i] = true;
             }
         }
-        let buffer_size = buffer_length * values.len();
-        let mut buffer: ManuallyDrop<Vec<u8>> = ManuallyDrop::new(Vec::with_capacity(buffer_size));
-        unsafe { buffer.set_len(buffer_size) };
-        buffer.fill(0);
+        let mut buffer = vec![0u8; buffer_length * num];
         for (i, v) in values.iter().enumerate() {
             if let Some(v) = v {
                 let v = v.as_ref();
-                unsafe {
-                    let dst = buffer.as_mut_ptr().add(buffer_length * i);
-                    std::ptr::copy_nonoverlapping(v.as_ptr(), dst, v.len());
-                }
+                let start = buffer_length * i;
+                buffer[start..start + v.len()].copy_from_slice(v);
             }
         }
+        // SAFETY: the three boxed slices are exactly as long as the `num` and `buffer_length * num` their
+        // owners free them with: `Drop for DropMultiBind` releases `buffer` and `length`, then
+        // `Drop for TaosMultiBind` releases `is_null`.
         TaosMultiBind {
             buffer_type: Ty::VarChar as _,
-            buffer: buffer.as_ptr() as _,
+            buffer: Box::into_raw(buffer.into_boxed_slice()) as _,
             buffer_length,
-            length: length.as_ptr() as _,
-            is_null: nulls.as_ptr() as _,
+            length: Box::into_raw(length.into_boxed_slice()) as _,
+            is_null: Box::into_raw(nulls.into_boxed_slice()) as _,
             num: num as _,
         }
     }

@@ -489,9 +489,16 @@ impl WsTaos {
 
     pub(crate) async fn wait_for_reconnect(&self) -> RawResult<()> {
         loop {
+            // Register as a waiter before reading the state: `set_state` stores the state first and then calls
+            // `notify_waiters`, which stores no permit, so a transition landing between the read and the
+            // registration would otherwise be missed.
+            let notified = self.notify.notified();
+            tokio::pin!(notified);
+            notified.as_mut().enable();
+
             match self.state() {
                 ConnState::Connected => return Ok(()),
-                ConnState::Reconnecting => self.notify.notified().await,
+                ConnState::Reconnecting => notified.await,
                 ConnState::Disconnected => {
                     return Err(RawError::from_code(WS_ERROR_NO::CONN_CLOSED.as_code())
                         .context("WebSocket connection is closed (wait)"));

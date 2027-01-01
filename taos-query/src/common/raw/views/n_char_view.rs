@@ -7,7 +7,7 @@ use std::sync::atomic::{AtomicU32, Ordering};
 use bytes::Bytes;
 use itertools::Itertools;
 
-use super::{IsColumnView, Offsets, Version};
+use super::{bytes_from_vec, IsColumnView, Offsets, Version};
 use crate::common::layout::Layout;
 use crate::common::{BorrowedValue, Ty};
 use crate::prelude::InlinableWrite;
@@ -258,16 +258,8 @@ impl NCharView {
                 offsets.push(-1);
             }
         }
-        let offsets_bytes = unsafe {
-            Vec::from_raw_parts(
-                offsets.as_mut_ptr() as *mut u8,
-                offsets.len() * 4,
-                offsets.capacity() * 4,
-            )
-        };
-        std::mem::forget(offsets);
         NCharView {
-            offsets: Offsets(offsets_bytes.into()),
+            offsets: Offsets(bytes_from_vec(offsets)),
             data: data.into(),
             is_chars: UnsafeCell::new(false),
             version: Version::V2,

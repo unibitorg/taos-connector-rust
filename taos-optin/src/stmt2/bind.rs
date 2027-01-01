@@ -393,6 +393,19 @@ impl Drop for Stmt2Bindv {
 }
 
 pub fn build_bindv(params: &[Stmt2BindParam]) -> RawResult<Stmt2Bindv> {
+    // Convert the table names, the only fallible step, before any allocation becomes a raw pointer:
+    // returning early after that point would leak everything built so far.
+    let table_names = params
+        .iter()
+        .map(|param| {
+            param
+                .table_name()
+                .map(|name| CString::new(name.as_str()))
+                .transpose()
+        })
+        .collect::<Result<Vec<_>, _>>()
+        .map_err(RawError::from_any)?;
+
     let count = params.len();
     let mut tbnames = Vec::with_capacity(count);
     let mut tag_lens = Vec::with_capacity(count);
@@ -400,13 +413,8 @@ pub fn build_bindv(params: &[Stmt2BindParam]) -> RawResult<Stmt2Bindv> {
     let mut col_lens = Vec::with_capacity(count);
     let mut col_ptrs = Vec::with_capacity(count);
 
-    for param in params {
-        if let Some(tbname) = param.table_name() {
-            let tbname = CString::new(tbname.as_str()).map_err(RawError::from_any)?;
-            tbnames.push(tbname.into_raw());
-        } else {
-            tbnames.push(ptr::null_mut());
-        }
+    for (param, table_name) in params.iter().zip(table_names) {
+        tbnames.push(table_name.map_or(ptr::null_mut(), CString::into_raw));
 
         if let Some(tags) = param.tags() {
             let mut ts = Vec::with_capacity(tags.len());
@@ -451,6 +459,9 @@ fn into_raw_slice<T>(v: Vec<T>) -> *mut T {
     if v.is_empty() {
         ptr::null_mut()
     } else {
+        // LEAK-OK: ownership moves to the raw pointer stored in the bind struct. The boxed slice is exactly
+        // `v.len()` elements long, and `from_raw_slice` rebuilds the same `Box<[T]>` from that length in
+        // `Stmt2BindColumn::free` and `Stmt2Bindv::free`, which run on `Drop`.
         Box::leak(v.into_boxed_slice()).as_mut_ptr()
     }
 }

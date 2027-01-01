@@ -4,7 +4,7 @@ use std::ffi::c_void;
 use bytes::Bytes;
 use itertools::Itertools;
 
-use super::{IsColumnView, Offsets};
+use super::{bytes_from_vec, IsColumnView, Offsets};
 use crate::common::{BorrowedValue, Ty};
 use crate::prelude::InlinableWrite;
 use crate::util::InlineBytes;
@@ -188,18 +188,8 @@ impl BlobView {
             }
         }
 
-        let offsets_bytes = unsafe {
-            Vec::from_raw_parts(
-                offsets.as_mut_ptr() as *mut u8,
-                offsets.len() * 4,
-                offsets.capacity() * 4,
-            )
-        };
-
-        std::mem::forget(offsets);
-
         Self {
-            offsets: Offsets(offsets_bytes.into()),
+            offsets: Offsets(bytes_from_vec(offsets)),
             data: data.into(),
         }
     }
