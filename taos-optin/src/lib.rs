@@ -1,6 +1,5 @@
 use std::cell::UnsafeCell;
 use std::ffi::{c_char, CStr, CString};
-use std::mem::ManuallyDrop;
 use std::rc::Rc;
 use std::sync::Arc;
 use std::time::Duration;
@@ -201,14 +200,18 @@ impl taos_query::AsyncQueryable for Taos {
     #[tracing::instrument(level = "trace", skip_all)]
     async fn write_raw_block_with_req_id(&self, block: &RawBlock, req_id: u64) -> RawResult<()> {
         let slf = self.raw.clone();
-        let block_ptr =
-            unsafe { ManuallyDrop::new(Box::from_raw(block as *const RawBlock as *mut RawBlock)) };
+        // A blocking task cannot be cancelled: after the timeout below, or once this future is dropped, it
+        // keeps running while the caller is free to drop `block`. Give it a block of its own.
+        let mut owned =
+            RawBlock::parse_from_raw_block(block.as_raw_bytes().to_vec(), block.precision());
+        owned.with_field_names(block.field_names());
+        if let Some(name) = block.table_name() {
+            owned.with_table_name(name);
+        }
         time::timeout(
             Duration::from_secs(60),
-            task::spawn_blocking(move || {
-                slf.write_raw_block_with_req_id(block_ptr.as_ref(), req_id)
-            })
-            .in_current_span(),
+            task::spawn_blocking(move || slf.write_raw_block_with_req_id(&owned, req_id))
+                .in_current_span(),
         )
         .in_current_span()
         .await

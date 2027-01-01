@@ -406,17 +406,17 @@ pub unsafe extern "C" fn ws_tmq_list_to_c_array(
         Some(list) => {
             if !list.topics.is_empty() {
                 *topic_num = list.topics.len() as u32;
-                let mut raw_ptrs: Vec<*mut c_char> = list
+                let raw_ptrs: Vec<*mut c_char> = list
                     .topics
                     .iter()
                     .map(|s| CString::new(&**s).expect("CString::new failed"))
                     .map(CString::into_raw)
                     .collect();
 
-                let ptr = raw_ptrs.as_mut_ptr();
-                std::mem::forget(raw_ptrs);
-
-                ptr
+                // LEAK-OK: the array and its strings now belong to the C caller, who must hand both back to
+                // `ws_tmq_list_free_c_array` with the `topic_num` set above. That function rebuilds the `Vec`
+                // with capacity `topic_num`, which a boxed slice guarantees to be the allocated size.
+                Box::into_raw(raw_ptrs.into_boxed_slice()) as *mut *mut c_char
             } else {
                 std::ptr::null_mut()
             }

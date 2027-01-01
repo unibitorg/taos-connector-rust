@@ -6,7 +6,7 @@ use std::sync::OnceLock;
 use bigdecimal::BigDecimal;
 use bytes::Bytes;
 
-use super::{NullBits, NullsIter};
+use super::{bytes_from_vec, NullBits, NullsIter};
 use crate::common::views::PrecScale;
 use crate::common::{BorrowedValue, Ty};
 use crate::decimal::{Decimal, DecimalAllowedTy};
@@ -265,7 +265,7 @@ macro_rules! impl_from_iter {
             T: Into<Option<$ty>>,
             I: IntoIterator<Item = T>,
         {
-            let (nulls, mut values): (Vec<bool>, Vec<$ty>) = values
+            let (nulls, values): (Vec<bool>, Vec<$ty>) = values
                 .into_iter()
                 .map(|v| match v.into() {
                     Some(v) => (false, v),
@@ -274,32 +274,7 @@ macro_rules! impl_from_iter {
                 .unzip();
 
             let nulls = NullBits::from_iter(nulls);
-            let data = bytes::Bytes::from({
-                let (ptr, len, cap) = (values.as_mut_ptr(), values.len(), values.capacity());
-                std::mem::forget(values);
-
-                let item_size = std::mem::size_of::<$ty>();
-
-                #[cfg(target_endian = "little")]
-                unsafe {
-                    Vec::from_raw_parts(ptr as *mut u8, len * item_size, cap * item_size)
-                }
-
-                #[cfg(target_endian = "big")]
-                {
-                    let mut bytes = unsafe {
-                        Vec::from_raw_parts(ptr as *mut u8, len * item_size, cap * item_size)
-                    };
-                    for i in (0..bytes.len()).step_by(item_size) {
-                        let j = i + item_size;
-                        let val = <$ty>::from_ne_bytes(
-                            &bytes[i..j].try_into().expect("slice with incorrect length"),
-                        );
-                        bytes[i..j].copy_from_slice(&val.to_le_bytes());
-                    }
-                    bytes
-                }
-            });
+            let data = bytes_from_vec(values);
 
             let prec_scale = PrecScale::new(std::mem::size_of::<$ty>() as _, precision, scale);
 

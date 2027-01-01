@@ -82,6 +82,53 @@ pub(crate) use lengths::*;
 
 mod from;
 
+// Column views hold little-endian data and `bytes_from_vec` exposes items as they are laid out in memory.
+#[cfg(target_endian = "big")]
+compile_error!("column views do not support big-endian targets");
+
+/// An item whose slices can be read as plain bytes.
+///
+/// # Safety
+///
+/// The type must have no padding, so that every byte of a value is initialized.
+unsafe trait PlainItem: Send + 'static {}
+
+macro_rules! _impl_plain_item {
+    ($($ty:ty),+ $(,)?) => {
+        $(
+            // SAFETY: primitive types have no padding.
+            unsafe impl PlainItem for $ty {}
+        )+
+    };
+}
+
+_impl_plain_item!(bool, i8, i16, i32, i64, i128, u8, u16, u32, u64, f32, f64);
+
+/// Hands a typed column buffer over to [`bytes::Bytes`] without copying it.
+///
+/// The `Vec<T>` keeps owning its allocation and is dropped along with the last `Bytes` referring to it.
+/// Going through a `Vec<u8>` instead would free the memory with an alignment of 1 rather than that of `T`,
+/// which breaks the allocator contract.
+fn bytes_from_vec<T: PlainItem>(values: Vec<T>) -> bytes::Bytes {
+    struct Owner<T>(Vec<T>);
+
+    impl<T: PlainItem> AsRef<[u8]> for Owner<T> {
+        fn as_ref(&self) -> &[u8] {
+            let values = self.0.as_slice();
+            // SAFETY: the range covers exactly the elements of `values`, all of whose bytes are initialized
+            // as `T: PlainItem`, and the returned slice borrows from `self`.
+            unsafe {
+                std::slice::from_raw_parts(
+                    values.as_ptr().cast::<u8>(),
+                    std::mem::size_of_val(values),
+                )
+            }
+        }
+    }
+
+    bytes::Bytes::from_owner(Owner(values))
+}
+
 pub(crate) trait IsColumnView: Sized {
     #[allow(dead_code)]
     /// View item data type.
@@ -847,7 +894,7 @@ macro_rules! _impl_from_iter {
         $(
             impl<A: Into<Option<$item>>> FromIterator<A> for $view {
                 fn from_iter<T: IntoIterator<Item = A>>(iter: T) -> Self {
-                    let (nulls, mut values): (Vec<bool>, Vec<_>) = iter
+                    let (nulls, values): (Vec<bool>, Vec<_>) = iter
                         .into_iter()
                         .map(|v| match v.into() {
                             Some(v) => (false, v),
@@ -857,30 +904,7 @@ macro_rules! _impl_from_iter {
 
                     Self {
                         nulls: NullBits::from_iter(nulls),
-                        data: bytes::Bytes::from({
-                            let (ptr, len, cap) = (values.as_mut_ptr(), values.len(), values.capacity());
-                            std::mem::forget(values);
-
-                            let item_size = std::mem::size_of::<$item>();
-
-                            #[cfg(target_endian = "little")]
-                            unsafe {
-                                Vec::from_raw_parts(ptr as *mut u8, len * item_size, cap * item_size)
-                            }
-
-                            #[cfg(target_endian = "big")]
-                            {
-                                let mut bytes = unsafe {
-                                    Vec::from_raw_parts(ptr as *mut u8, len * item_size, cap * item_size)
-                                };
-                                for i in (0..bytes.len()).step_by(item_size) {
-                                    let j = i + item_size;
-                                    let val = <$item>::from_ne_bytes(&bytes[i..j].try_into().expect("slice with incorrect length"));
-                                    bytes[i..j].copy_from_slice(&val.to_le_bytes());
-                                }
-                                bytes
-                            }
-                        }),
+                        data: bytes_from_vec(values),
                     }
                 }
             }
